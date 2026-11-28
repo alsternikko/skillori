@@ -65,13 +65,30 @@ final class CodexPluginRunner {
         case failed(String)
     }
 
-    private(set) var phase = Phase.idle
-    /// The plugin ids of the current or latest run.
+    private(set) var phase = Phase.idle {
+        didSet {
+            switch phase {
+            case .idle, .running: break
+            case .succeeded, .failed: endedAt = Date()
+            }
+        }
+    }
+    /// When the latest run ended, however it went.
+    private(set) var endedAt: Date?
+    /// The plugin ids of the current or latest run: the ids in Codex's new catalog, so a run's
+    /// result belongs to the very plugins it added.
     private(set) var ids: [String] = []
     private(set) var output = ""
     private var control: ShellControl?
 
     var isRunning: Bool { phase == .running }
+
+    /// Whether the latest run, for exactly these ids, still has something to say: it ended, and
+    /// not longer ago than any run's result is shown.
+    func hasResult(for ids: [String]) -> Bool {
+        guard !isRunning, phase != .idle, Set(self.ids) == Set(ids), let endedAt else { return false }
+        return Date().timeIntervalSince(endedAt) < InventoryStore.runResultLifetime
+    }
 
     func stop() { control?.stop() }
 
@@ -80,7 +97,7 @@ final class CodexPluginRunner {
     /// does not count the plugins as installed: that is said, rather than the line looking
     /// as if nothing ran.
     func note(for ids: [String]) -> String? {
-        guard !isRunning, Set(self.ids) == Set(ids) else { return nil }
+        guard hasResult(for: ids) else { return nil }
         switch phase {
         case .failed(let why): return "Codex couldn’t add them. " + why
         case .succeeded: return "Codex said it added them, but asked again it still doesn’t count them as installed. Skillori asks Codex again at the next check."

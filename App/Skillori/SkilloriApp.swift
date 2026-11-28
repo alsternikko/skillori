@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DebugLibraryProbe.runIfRequested(store: store, windows: windows)
         DebugPagePicture.runIfRequested(store: store, windows: windows)
         DebugLibraryRunProbe.runIfRequested(store: store, windows: windows)
+        DebugRunResultProbe.runIfRequested(store: store)
         DebugShareProbe.runIfRequested(store: store, windows: windows)
         DebugNotifyProbe.runIfRequested()
         DebugFirstStartProbe.runIfRequested(store: store, firstStart: firstStart) { [store] in PanelModel.skills(from: store) }

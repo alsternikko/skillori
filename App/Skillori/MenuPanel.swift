@@ -36,7 +36,7 @@ struct PanelModel {
         }
     }
 
-    enum Command { case library, page(LibraryPage), settings, addFolder, rescan, privacySettings, enableChecks, installAppUpdate }
+    enum Command { case library, page(LibraryPage), settings, addFolder, rescan, privacySettings, enableChecks, installAppUpdate, open(URL) }
 
     /// The skills of one source that differ from it: one row with the command that updates them
     /// all under it. Open, it also lists the skills, each with its own run button.
@@ -267,6 +267,7 @@ struct MenuPanel: View {
         case .privacySettings: actions.openPrivacySettings()
         case .enableChecks: store.checksEnabled = true
         case .installAppUpdate: AppUpdater.shared.install()
+        case .open(let url): NSWorkspace.shared.open(url)
         }
     }
 }
@@ -443,6 +444,12 @@ extension PanelModel {
             let shown = Array(groups.prefix(Self.maxGroups))
             let hidden = groups.dropFirst(Self.maxGroups)
             var tail = tail
+            // One skill that was fetched in the past week and is listed again: say it is a new
+            // version, and where to read what changed, so it isn't taken for the same update.
+            let recent = updates.count == 1 ? store.newSincePhrase(for: updates[0]) : nil
+            if recent != nil, let history = store.historyURL(for: updates[0]) {
+                tail.insert(.link(text: "What changed at the source", label: "See changes", command: .open(history)), at: 0)
+            }
             if !hidden.isEmpty {
                 let skills = hidden.reduce(0) { $0 + $1.items.count }
                 tail.insert(.link(text: "\(hidden.count) more source\(hidden.count == 1 ? "" : "s"), \(skills) skill\(skills == 1 ? "" : "s")",
@@ -453,7 +460,7 @@ extension PanelModel {
                 number: "\(updates.count)",
                 // "Differs" is true of both kinds: a known update and a linked skill with other content.
                 lead: updates.count == 1 ? "skill differs from its source" : "skills differ from their source",
-                note: "of the \(tracked) with a known source",
+                note: recent ?? "of the \(tracked) with a known source",
                 scale: ScaleReading(part: updates.count, whole: tracked,
                                     partLabel: "\(updates.count) differ\(updates.count == 1 ? "s" : "")", wholeLabel: "\(tracked) tracked"),
                 groups: shown,

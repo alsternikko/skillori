@@ -711,14 +711,17 @@ final class InventoryStore {
         receipt = nil
         let source = installations.first.flatMap { upstreamSource(for: $0)?.name } ?? "its source"
         let plan = updatePlan(for: installations, withKeys: true)
+        // What each skill is to be brought to, so the result can tell when it no longer applies.
+        let targets = Dictionary(installations.compactMap { installation in runTarget(of: installation).map { (installation.id, $0) } },
+                                 uniquingKeysWith: { first, _ in first })
         if plan.isEmpty {
             // Only a recorded skill with a name that can't be passed on gets here; the run says so.
             // One linked in place of a gone source is not updated from the old one.
             let recorded = installations.filter { if case .skillsLock = $0.provenance { link(for: $0) == nil } else { false } }
             guard !recorded.isEmpty else { return }
-            _ = await updater.run(names: recorded.map(\.directoryName))
+            _ = await updater.run(names: recorded.map(\.directoryName), targets: targets)
         } else {
-            let finished = await updater.run(names: names, commands: plan.map(\.arguments))
+            let finished = await updater.run(names: names, commands: plan.map(\.arguments), targets: targets)
             finishAdoptions(plan.prefix(finished).flatMap(\.adoptions))
         }
         Notifier.shared.runEnded(names: names, phase: updater.phase)
@@ -853,7 +856,9 @@ final class InventoryStore {
     /// Runs Claude Code's update for these plugins, then reads this Mac and asks again.
     func updatePlugins(_ plugins: [PluginRecord]) async {
         guard !plugins.isEmpty, !pluginUpdater.isRunning else { return }
-        _ = await pluginUpdater.run(plugins)
+        let targets = Dictionary(plugins.compactMap { plugin in pluginTarget(of: plugin).map { (plugin.id, $0) } },
+                                 uniquingKeysWith: { first, _ in first })
+        _ = await pluginUpdater.run(plugins, targets: targets)
         let names = plugins.map(\.title)
         switch pluginUpdater.phase {
         case .succeeded: Notifier.shared.runEnded(names: names, phase: .succeeded)
@@ -1086,12 +1091,94 @@ final class InventoryStore {
         return names.count == 1 ? names.first : nil
     }
 
+    /// The latest run's result, while it still speaks of what the reader sees; idle once it doesn't.
+    /// Every view that shows a run's outcome asks here, so the panel and the library can't disagree.
+    ///
+    /// A result belongs to the revisions it was run against. It is spent when
+    /// - a skill it ran for now points at another revision, or at none: the source moved on, or the
+    ///   skill was brought up to date;
+    /// - it went well and a check has been made since: a success has nothing more to say then, and a
+    ///   skill that still differs gets its run button back instead of a dead "Updated";
+    /// - it ended half an hour ago.
+    var currentRun: UpdateRunner.Phase {
+        let phase = updater.phase
+        switch phase {
+        case .idle, .running: return phase
+        case .succeeded, .failed: break
+        }
+        guard let ended = updater.endedAt, Date().timeIntervalSince(ended) < Self.runResultLifetime else { return .idle }
+        if case .succeeded = phase, let lastAttempt, lastAttempt >= ended { return .idle }
+        let installations = inventory?.installations ?? []
+        for (id, target) in updater.targets {
+            guard let installation = installations.first(where: { $0.id == id }) else { continue }
+            if runTarget(of: installation) != target { return .idle }
+        }
+        return phase
+    }
+
+    /// When the reader last fetched this skill from its source, if that was in the past week and
+    /// the source has a newer version again. An update listed so soon after one reads as the same
+    /// update, or as Skillori having done something by itself, so the views say it is a new one.
+    /// `updated` is false when the fetch was the install.
+    func recentFetch(of installation: Installation) -> (date: Date, updated: Bool)? {
+        guard case .updateAvailable = status(for: installation),
+              let date = installation.updatedAt ?? installation.installedAt,
+              Date().timeIntervalSince(date) < Self.recentFetchWindow else { return nil }
+        return (date, installation.updatedAt != nil && installation.updatedAt != installation.installedAt)
+    }
+
+    /// How long after an update a new one is said to be new since it.
+    static let recentFetchWindow: TimeInterval = 7 * 24 * 60 * 60
+
+    /// "new since you updated it on 27 Nov", for a skill fetched in the past week; nil otherwise.
+    func newSincePhrase(for installation: Installation) -> String? {
+        guard let fetch = recentFetch(of: installation) else { return nil }
+        let day = fetch.date.formatted(.dateTime.day().month(.abbreviated))
+        return fetch.updated ? "new since you updated it on \(day)" : "new since you installed it on \(day)"
+    }
+
+    /// Where the source's history of this skill can be read, when it is on GitHub.
+    func historyURL(for installation: Installation) -> URL? {
+        upstreamSource(for: installation)?.historyURL(subpath: sourceSubpath(for: installation))
+    }
+
+    /// The same rule for Claude Code plugins: whether the latest plugin run still speaks of these.
+    /// It does while it runs, and after it while every plugin still points at the version it
+    /// was run against, for at most half an hour.
+    func pluginRunIsCurrent(for plugins: [PluginRecord]) -> Bool {
+        let runner = pluginUpdater
+        guard !runner.isRunning else { return true }
+        guard let ended = runner.endedAt, Date().timeIntervalSince(ended) < Self.runResultLifetime else { return false }
+        return plugins.allSatisfy { pluginTarget(of: $0) == runner.targets[$0.id] }
+    }
+
+    /// How the latest plugin run went, for a line still listed after it; nil once it no longer holds.
+    func pluginRunNote(for plugins: [PluginRecord]) -> String? {
+        pluginRunIsCurrent(for: plugins) ? pluginUpdater.note(for: plugins) : nil
+    }
+
+    /// The version a Claude Code plugin's marketplace named as newer, when it did.
+    func pluginTarget(of plugin: PluginRecord) -> String? {
+        if case .updateAvailable(let upstream) = pluginReadings[plugin.id]?.state { upstream } else { nil }
+    }
+
+    /// How long a finished run's result is shown at most.
+    static let runResultLifetime: TimeInterval = 30 * 60
+
+    /// The source's revision an update of this skill would bring, when there is one.
+    func runTarget(of installation: Installation) -> String? {
+        switch status(for: installation) {
+        case .updateAvailable(let upstream), .differs(let upstream): upstream
+        default: nil
+        }
+    }
+
     /// The reader's latest update went well, and the check that followed it is the one that got
     /// no answer. Said once, for half an hour, so the line about the sources isn't read as the
     /// update having failed.
     var updateWentThrough: Bool {
         guard case .succeeded = updater.phase, let ended = updater.endedAt, let lastAttempt else { return false }
-        return lastAttempt >= ended && Date().timeIntervalSince(ended) < 30 * 60
+        return lastAttempt >= ended && Date().timeIntervalSince(ended) < Self.runResultLifetime
     }
 
     // MARK: What an update changes
@@ -1531,6 +1618,9 @@ final class InventoryStore {
                                 subpath: installation.directoryName, linkedAt: Date(), localHash: installation.contentHash)
         readings[key] = UpstreamReading(state: .cannotCheck(.notFound), checkedAt: Date(), notice: notice)
     }
+
+    /// Sets when the sources were last asked, for probes of how long a run's result is shown.
+    func setSampleAttempt(_ date: Date) { lastAttempt = date }
 
     /// Pictures of the library when sources gave no answer: every tracked skill unanswered, and
     /// a wait until `until` when the reason is that a source asked Skillori to wait.

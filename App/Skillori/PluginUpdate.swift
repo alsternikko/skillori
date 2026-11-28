@@ -23,9 +23,21 @@ final class PluginUpdateRunner {
         case failed(String)
     }
 
-    private(set) var phase = Phase.idle
+    private(set) var phase = Phase.idle {
+        didSet {
+            switch phase {
+            case .idle, .running: break
+            case .succeeded, .needsReview, .failed: endedAt = Date()
+            }
+        }
+    }
+    /// When the latest run ended, however it went.
+    private(set) var endedAt: Date?
     /// The plugin ids of the current or latest run.
     private(set) var ids: [String] = []
+    /// The version each plugin was to be brought to, by plugin id, as the source named it when the
+    /// run started. The run's result belongs to these: see `InventoryStore.pluginRunIsCurrent`.
+    private(set) var targets: [String: String] = [:]
     private(set) var output = ""
     /// False from the start of a run until Skillori has read this Mac and asked again after it,
     /// so a line still listed afterwards can say how the run went.
@@ -62,6 +74,7 @@ final class PluginUpdateRunner {
 
     /// How the latest run for exactly these plugins went, said for a line that is still
     /// listed after it. Nil when there is nothing to say: no such run, or it is still going.
+    /// Views ask `InventoryStore.pluginRunNote`, which also drops a result that no longer holds.
     func note(for plugins: [PluginRecord]) -> String? {
         guard !isRunning, Set(ids) == Set(plugins.map(\.id)) else { return nil }
         switch phase {
@@ -74,9 +87,10 @@ final class PluginUpdateRunner {
     }
 
     /// Updates these Claude Code plugins. True when every command went well.
-    func run(_ plugins: [PluginRecord]) async -> Bool {
+    func run(_ plugins: [PluginRecord], targets: [String: String] = [:]) async -> Bool {
         guard !isRunning, !plugins.isEmpty else { return false }
         ids = plugins.map(\.id)
+        self.targets = targets
         output = ""
         settled = false
         guard plugins.allSatisfy({ $0.app == "Claude Code" && Self.isSafeID($0.id) && Self.isSafeName($0.marketplace)

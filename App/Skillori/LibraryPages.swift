@@ -297,14 +297,18 @@ struct SkillPage: View {
             let runner = store.updater
             let running = runner.isRunning
             let mine = runner.names.contains(installation.directoryName)
-            let failure: String? = if case .failed(let why) = runner.phase, mine, let ended = runner.endedAt,
-                                      Date().timeIntervalSince(ended) < 30 * 60 { why } else { nil }
+            let failure: String? = if case .failed(let why) = store.currentRun, mine { why } else { nil }
             var extra: [(String, Bool, () -> Void)] = []
             if let history { extra.append(("See what changed", false, { NSWorkspace.shared.open(history) })) }
             extra.append(("Keep this version", false, { store.hold(installation) }))
             return Advice(tone: .new,
                           title: failure != nil ? "Could not update" : "A newer version is at \(store.upstreamSource(for: installation)?.name ?? "its source")",
-                          text: failure.map { _ in "The installer didn’t finish. What it printed is below." } ?? "Updating replaces this copy with the source’s.",
+                          text: failure.map { _ in "The installer didn’t finish. What it printed is below." }
+                              ?? store.recentFetch(of: installation).map { fetch in
+                                  "The source changed after you \(fetch.updated ? "updated" : "installed") it on "
+                                      + fetch.date.formatted(.dateTime.day().month(.abbreviated)) + ". Updating replaces this copy with the source’s."
+                              }
+                              ?? "Updating replaces this copy with the source’s.",
                           todo: Todo(id: "update", app: nil, title: "", detail: "",
                                      button: running && mine ? "Updating…" : failure != nil ? "▶ Try again" : "▶ Update",
                                      act: .updateSkills([installation]), busy: running, prominent: true),
@@ -330,9 +334,9 @@ struct SkillPage: View {
         case .ownerUpdate:
             guard let plugin = installation.plugin else { return nil }
             let runner = store.pluginUpdater
-            let (button, act) = Assist.pluginButton(runner, [plugin])
+            let (button, act) = Assist.pluginButton(store, [plugin])
             return Advice(tone: .new, title: "\(plugin.title) has a newer version",
-                          text: runner.note(for: [plugin]) ?? "Skillori can run Claude Code’s update. Start a new Claude Code session afterwards.",
+                          text: store.pluginRunNote(for: [plugin]) ?? "Skillori can run Claude Code’s update. Start a new Claude Code session afterwards.",
                           todo: Todo(id: "plugin", app: nil, title: "", detail: "", button: button,
                                      act: act, busy: runner.isRunning, prominent: true))
         case .sourceAhead(let owner, let upstream):

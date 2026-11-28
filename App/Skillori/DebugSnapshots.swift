@@ -362,14 +362,14 @@ enum DebugSnapshots {
 
     /// For views SwiftUI draws alone, such as the panel. Unlike a cached AppKit display this
     /// also draws shaders, so the light in a block shows in the picture.
-    private static func picture(_ view: some View, size: CGSize, to url: URL) {
+    static func picture(_ view: some View, size: CGSize, to url: URL) {
         let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height))
         renderer.scale = 2
         guard let image = renderer.cgImage else { return }
         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
     }
 
-    private static func render(_ view: some View, size: CGSize, to url: URL) {
+    static func render(_ view: some View, size: CGSize, to url: URL) {
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -4000, y: -4000), size: size),
                               styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
@@ -385,7 +385,7 @@ enum DebugSnapshots {
 }
 
 /// Stand-in for the desktop behind the panel.
-private struct PanelBackdrop<Content: View>: View {
+struct PanelBackdrop<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     @ViewBuilder var content: Content
     var body: some View {

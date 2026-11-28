@@ -230,6 +230,9 @@ final class UpdateRunner {
     private(set) var endedAt: Date?
     /// The skill folder names the current or latest run was for.
     private(set) var names: [String] = []
+    /// The source's revision each skill was to be brought to, by installation id, as its status
+    /// said when the run started. A run's result belongs to these: see `InventoryStore.currentRun`.
+    private(set) var targets: [String: String] = [:]
     private(set) var output = ""
 
     var isRunning: Bool { phase == .running }
@@ -265,23 +268,25 @@ final class UpdateRunner {
     }
 
     /// Runs the update for these skills. True when the installer said it went well.
-    func run(names: [String]) async -> Bool {
+    func run(names: [String], targets: [String: String] = [:]) async -> Bool {
         guard names.allSatisfy(Self.isSafeName) else {
             guard !isRunning else { return false }
             self.names = names
+            self.targets = targets
             output = ""
             phase = .failed("This skill's folder name cannot be passed to a command.")
             return false
         }
-        return await run(names: names, commands: [Self.arguments(for: names)]) == 1
+        return await run(names: names, commands: [Self.arguments(for: names)], targets: targets) == 1
     }
 
     /// Runs the installer once for each list of arguments, one after the other, and stops at the
     /// first that ends badly. `names` are the skills the run is for, which the views go by.
     /// Returns how many of the commands went well.
-    func run(names: [String], commands: [[String]]) async -> Int {
+    func run(names: [String], commands: [[String]], targets: [String: String] = [:]) async -> Int {
         guard !isRunning, !names.isEmpty, !commands.isEmpty else { return 0 }
         self.names = names
+        self.targets = targets
         output = ""
         phase = .running
         let control = ShellControl()
@@ -346,8 +351,9 @@ final class UpdateRunner {
 
     #if DEBUG
     /// A finished run for pictures.
-    func setSample(names: [String], phase: Phase, output: String) {
+    func setSample(names: [String], phase: Phase, output: String, targets: [String: String] = [:]) {
         self.names = names
+        self.targets = targets
         self.phase = phase
         self.output = output
     }
@@ -370,9 +376,11 @@ struct CommandFrame: View {
         let mine = runner.names == names
         // In the panel one frame stands for a whole source, so a run of some of its skills reports here too.
         let partial = compact && !mine && !runner.names.isEmpty && Set(runner.names).isSubset(of: Set(names))
-        let phase = mine ? runner.phase : .idle
-        let reported = mine || partial ? runner.phase : .idle
-        let lines = mine || partial ? runner.lastLines(compact ? 3 : 8) : []
+        // The run's word only while it still holds: an old run's result is not shown for a newer revision.
+        let current = store.currentRun
+        let phase = mine ? current : .idle
+        let reported = mine || partial ? current : .idle
+        let lines = reported != .idle ? runner.lastLines(compact ? 3 : 8) : []
         let tone = Tone.rest
         let inset: CGFloat = compact ? 10 : 14
         VStack(alignment: .leading, spacing: 0) {

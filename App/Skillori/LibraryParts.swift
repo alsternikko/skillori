@@ -77,9 +77,10 @@ struct Todo: Identifiable {
 @MainActor
 enum Assist {
     /// The button on a Claude Code plugin line: Update, or what fits after a run that didn't.
-    static func pluginButton(_ runner: PluginUpdateRunner, _ plugins: [PluginRecord]) -> (String, Todo.Act) {
+    static func pluginButton(_ store: InventoryStore, _ plugins: [PluginRecord]) -> (String, Todo.Act) {
+        let runner = store.pluginUpdater
         if runner.isRunning { return ("Updating…", .updatePlugins(plugins)) }
-        if Set(runner.ids) == Set(plugins.map(\.id)) {
+        if Set(runner.ids) == Set(plugins.map(\.id)), store.pluginRunIsCurrent(for: plugins) {
             switch runner.phase {
             case .needsReview(let commands): return ("Copy commands", .copy(commands))
             case .failed: return ("▶ Try again", .updatePlugins(plugins))
@@ -122,13 +123,12 @@ enum Assist {
             for skill in skills where !titles.contains(skill.displayName) { titles.append(skill.displayName) }
             let mine = !ran.isEmpty && ran.isSubset(of: folders)
             let running = runner.isRunning && mine
-            let failure: String? = if case .failed(let why) = runner.phase, mine, let ended = runner.endedAt,
-                                      Date().timeIntervalSince(ended) < 30 * 60 { why } else { nil }
+            let failure: String? = if case .failed(let why) = store.currentRun, mine { why } else { nil }
             let what = titles.count == 1 ? titles[0] : "\(titles.count) skills from \(source)"
             list.append(Todo(id: "skills:" + source, app: nil,
                              title: failure != nil ? "Could not update \(what)" : "Update \(what)",
                              detail: failure.map { _ in "The installer didn’t finish. What it printed is below." }
-                                 ?? (titles.count == 1 ? "A newer version is at \(source). " : names(titles) + ". ")
+                                 ?? (titles.count == 1 ? newerSentence(skills[0], source: source, store: store) : names(titles) + ". ")
                                  + (titles.count == 1 ? "Updating replaces it with the source’s version." : "Updating replaces them with the source’s version."),
                              button: running ? "Updating…" : failure != nil ? "▶ Try again" : "▶ Update", act: .updateSkills(skills),
                              page: titles.count == 1 ? .skill(skills[0].id) : nil, busy: runner.isRunning, prominent: true,
@@ -158,10 +158,10 @@ enum Assist {
         let plugins = store.pluginUpdates.sorted { $0.title < $1.title }
         if !plugins.isEmpty {
             let runner = store.pluginUpdater
-            let (button, act) = pluginButton(runner, plugins)
+            let (button, act) = pluginButton(store, plugins)
             list.append(Todo(id: "plugins:Claude Code", app: "Claude Code",
                              title: "Update \(plugins.count == 1 ? "1 plugin" : "\(plugins.count) plugins") in Claude Code",
-                             detail: names(plugins.map(\.title)) + ". " + (runner.note(for: plugins) ?? "Start a new Claude Code session afterwards to load them."),
+                             detail: names(plugins.map(\.title)) + ". " + (store.pluginRunNote(for: plugins) ?? "Start a new Claude Code session afterwards to load them."),
                              button: button, act: act,
                              page: .app("Claude Code"), busy: runner.isRunning, prominent: true))
         }
@@ -238,6 +238,13 @@ enum Assist {
         return lead + (count == 1 ? "One skill shows the answer from \(when)." : "\(spelled(count)) skills show the answer from \(when).")
     }
 
+    /// "A newer version is at <source>.", and when the reader fetched it in the past week, that
+    /// this one is new since then, so a line back so soon isn't read as the same update.
+    static func newerSentence(_ installation: Installation, source: String, store: InventoryStore) -> String {
+        guard let since = store.newSincePhrase(for: installation) else { return "A newer version is at \(source). " }
+        return "A newer version is at \(source), " + since + ". "
+    }
+
     /// The skill the latest run updated, or how many.
     private static func updatedName(_ store: InventoryStore) -> String {
         let names = store.updater.names
@@ -252,7 +259,7 @@ enum Assist {
         let ids = moved.map(\.replacement)
         let titles = moved.map(\.plugin.title)
         // A run that went through and left the line listed is tried again just the same.
-        let ranBefore = !runner.isRunning && runner.phase != .idle && Set(runner.ids) == Set(ids)
+        let ranBefore = runner.hasResult(for: ids)
         let running = runner.isRunning && Set(runner.ids) == Set(ids)
         let why = moved.count == 1 ? "Codex moved it to a new catalog and no longer loads this copy. "
             : names(titles) + ". Codex moved them to a new catalog and no longer loads these copies. "
