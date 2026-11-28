@@ -259,7 +259,7 @@ enum Assist {
         let ids = moved.map(\.replacement)
         let titles = moved.map(\.plugin.title)
         // A run that went through and left the line listed is tried again just the same.
-        let ranBefore = runner.hasResult(for: ids)
+        let ranBefore = store.codexRunHasResult(for: ids)
         let running = runner.isRunning && Set(runner.ids) == Set(ids)
         let why = moved.count == 1 ? "Codex moved it to a new catalog and no longer loads this copy. "
             : names(titles) + ". Codex moved them to a new catalog and no longer loads these copies. "

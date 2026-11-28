@@ -35,10 +35,17 @@ enum DebugRunResultProbe {
             let failure = UpdateRunner.Phase.failed("The installer ended with code 1.")
 
             store.setSampleAttempt(Date().addingTimeInterval(-60))
+            store.setSampleRunRead(nil)
             store.updater.setSample(names: names, phase: .succeeded, output: output, targets: now)
             check("a run that just went well is shown until the check after it", store.currentRun == .succeeded, "\(store.currentRun)")
             store.setSampleAttempt(Date().addingTimeInterval(1))
-            check("after that check, a skill that still differs gets its run button back", store.currentRun == .idle, "\(store.currentRun)")
+            check("a check before this Mac is read again doesn't end it", store.currentRun == .succeeded, "\(store.currentRun)")
+            store.setSampleRunRead(Date().addingTimeInterval(2))
+            check("nor one that began before that read", store.currentRun == .succeeded, "\(store.currentRun)")
+            store.setSampleAttempt(Date().addingTimeInterval(3))
+            check("after the check that follows the read, a skill that still differs gets its run button back",
+                  store.currentRun == .idle, "\(store.currentRun)")
+            store.setSampleRunRead(nil)
 
             store.setSampleAttempt(Date().addingTimeInterval(-60))
             store.updater.setSample(names: names, phase: .succeeded, output: output, targets: older)
@@ -51,6 +58,12 @@ enum DebugRunResultProbe {
 
             store.updater.setSample(names: names, phase: .running, output: output, targets: older)
             check("a run in progress is always shown", store.currentRun == .running, "\(store.currentRun)")
+
+            // A plugin with no run behind it has nothing to say.
+            if let plugin = store.pluginRecords.first {
+                check("a plugin with no run has no result", !store.pluginRunIsCurrent(for: [plugin]) || store.pluginUpdater.isRunning)
+            }
+            check("a Codex add with no run has no result", !store.codexRunHasResult(for: ["example@catalog"]))
 
             store.updater.setSample(names: [], phase: .idle, output: "")
             NSApp.terminate(nil)

@@ -663,6 +663,7 @@ final class InventoryStore {
     func addCodexPlugins(_ ids: [String]) async {
         guard !ids.isEmpty, !codexRunner.isRunning else { return }
         _ = await codexRunner.run(ids, codexHome: environment["CODEX_HOME"])
+        expireRunResultsLater()
         await rescan()
         await askCodex(force: true)
     }
@@ -725,11 +726,13 @@ final class InventoryStore {
             finishAdoptions(plan.prefix(finished).flatMap(\.adoptions))
         }
         Notifier.shared.runEnded(names: names, phase: updater.phase)
+        expireRunResultsLater()
         if case .succeeded = updater.phase { showReceipt(Receipt(installations: installations, source: source, at: Date())) }
         // Read this Mac, then ask only the sources of the skills that ran. Asking every source
         // after every update used up GitHub's hourly allowance, and the reader then saw a
         // line about all their skills when they had updated one.
         await rescan()
+        runReadAt = Date()
         let keys = Set((inventory?.installations ?? []).filter { names.contains($0.directoryName) }.compactMap { sourceKey(for: $0) })
         await checkSources(force: true, only: keys.isEmpty ? nil : keys)
     }
@@ -859,6 +862,7 @@ final class InventoryStore {
         let targets = Dictionary(plugins.compactMap { plugin in pluginTarget(of: plugin).map { (plugin.id, $0) } },
                                  uniquingKeysWith: { first, _ in first })
         _ = await pluginUpdater.run(plugins, targets: targets)
+        expireRunResultsLater()
         let names = plugins.map(\.title)
         switch pluginUpdater.phase {
         case .succeeded: Notifier.shared.runEnded(names: names, phase: .succeeded)
@@ -1101,13 +1105,16 @@ final class InventoryStore {
     ///   skill that still differs gets its run button back instead of a dead "Updated";
     /// - it ended half an hour ago.
     var currentRun: UpdateRunner.Phase {
+        _ = runResultClock
         let phase = updater.phase
         switch phase {
         case .idle, .running: return phase
         case .succeeded, .failed: break
         }
         guard let ended = updater.endedAt, Date().timeIntervalSince(ended) < Self.runResultLifetime else { return .idle }
-        if case .succeeded = phase, let lastAttempt, lastAttempt >= ended { return .idle }
+        // Only a check that began after this Mac was read again following the run counts: one
+        // that began before it may have read the skills as they were before the update.
+        if case .succeeded = phase, let read = runReadAt, read >= ended, let lastAttempt, lastAttempt >= read { return .idle }
         let installations = inventory?.installations ?? []
         for (id, target) in updater.targets {
             guard let installation = installations.first(where: { $0.id == id }) else { continue }
@@ -1121,7 +1128,10 @@ final class InventoryStore {
     /// update, or as Skillori having done something by itself, so the views say it is a new one.
     /// `updated` is false when the fetch was the install.
     func recentFetch(of installation: Installation) -> (date: Date, updated: Bool)? {
-        guard case .updateAvailable = status(for: installation),
+        // The dates are the installer's, and say something only while its record is what the
+        // skill is compared with: not once the reader has linked it to another source.
+        guard case .skillsLock = installation.provenance, link(for: installation) == nil,
+              case .updateAvailable = status(for: installation),
               let date = installation.updatedAt ?? installation.installedAt,
               Date().timeIntervalSince(date) < Self.recentFetchWindow else { return nil }
         return (date, installation.updatedAt != nil && installation.updatedAt != installation.installedAt)
@@ -1145,11 +1155,34 @@ final class InventoryStore {
     /// The same rule for Claude Code plugins: whether the latest plugin run still speaks of these.
     /// It does while it runs, and after it while every plugin still points at the version it
     /// was run against, for at most half an hour.
+    /// A run that stopped for the reader's approval keeps saying so while the version is the
+    /// same: the approval is given in Terminal, and running again would only stop there again.
     func pluginRunIsCurrent(for plugins: [PluginRecord]) -> Bool {
+        _ = runResultClock
         let runner = pluginUpdater
         guard !runner.isRunning else { return true }
-        guard let ended = runner.endedAt, Date().timeIntervalSince(ended) < Self.runResultLifetime else { return false }
+        guard let ended = runner.endedAt else { return false }
+        if case .needsReview = runner.phase {} else if Date().timeIntervalSince(ended) >= Self.runResultLifetime { return false }
         return plugins.allSatisfy { pluginTarget(of: $0) == runner.targets[$0.id] }
+    }
+
+    /// Whether the latest Codex run for these ids still has something to say.
+    func codexRunHasResult(for ids: [String]) -> Bool {
+        _ = runResultClock
+        return codexRunner.hasResult(for: ids)
+    }
+
+    /// Ticks when a run's result reaches the end of its time, so views that show it draw again.
+    private var runResultClock = 0
+    /// When this Mac was read again after the latest update run.
+    private var runReadAt: Date?
+
+    /// Lets the views know when the result of the run that just ended has had its time.
+    private func expireRunResultsLater() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.runResultLifetime + 1))
+            self?.runResultClock += 1
+        }
     }
 
     /// How the latest plugin run went, for a line still listed after it; nil once it no longer holds.
@@ -1621,6 +1654,9 @@ final class InventoryStore {
 
     /// Sets when the sources were last asked, for probes of how long a run's result is shown.
     func setSampleAttempt(_ date: Date) { lastAttempt = date }
+
+    /// Sets when this Mac was read again after the latest run, for the same probes.
+    func setSampleRunRead(_ date: Date?) { runReadAt = date }
 
     /// Pictures of the library when sources gave no answer: every tracked skill unanswered, and
     /// a wait until `until` when the reason is that a source asked Skillori to wait.
