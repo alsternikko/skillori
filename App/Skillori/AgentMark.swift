@@ -43,13 +43,14 @@ struct AgentMark: View {
 enum AgentPresence {
     /// App names to look for in the Applications folders.
     private static let appNames: [String: [String]] = [
-        "claude-code": ["Claude"], "claude-desktop": ["Claude"], "cursor": ["Cursor"], "antigravity": ["Antigravity"],
-        "codex": ["Codex"], "kiro": ["Kiro"], "devin": ["Windsurf", "Devin"], "goose": ["Goose"],
+        "claude-code": ["Claude"], "claude-desktop": ["Claude"], "cursor": ["Grok Build", "Cursor"],
+        "antigravity": ["Antigravity"], "codex": ["Codex"], "kiro": ["Kiro"], "devin": ["Windsurf", "Devin"],
+        "goose": ["Goose"],
     ]
 
     /// Folders, relative to home, whose presence shows that the agent has been used here.
     private static let homeFolders: [String: [String]] = [
-        "claude-code": [".claude"], "cursor": [".cursor"], "codex": [".codex"],
+        "claude-code": [".claude"], "cursor": [".cursor"], "grok": [".grok"], "codex": [".codex"],
         "gemini-cli": [".gemini"], "antigravity": [".gemini/antigravity", ".antigravity"],
         "github-copilot": [".copilot"], "opencode": [".config/opencode"], "amp": [".config/amp"],
         "kiro": [".kiro"], "droid": [".factory"], "devin": [".codeium/windsurf"], "goose": [".config/goose"],

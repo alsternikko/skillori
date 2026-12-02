@@ -30,6 +30,7 @@ public struct Adoption: Sendable, Equatable {
         ".agents/skills": "codex",
         ".claude/skills": "claude-code",
         ".cursor/skills": "cursor",
+        ".grok/skills": "grok",
         ".gemini/skills": "gemini-cli",
         ".gemini/antigravity/skills": "antigravity",
         ".gemini/antigravity-cli/skills": "antigravity-cli",

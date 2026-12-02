@@ -108,7 +108,7 @@ import Testing
         let command = ShareCommand([skill("animate", emil, "skills/animate")], agent: .cursor)
         #expect(command.prompt.contains("\n\n" + command.line + "\n\n"))
         #expect(command.prompt.contains("1 skill from 1 GitHub repository"))
-        #expect(command.prompt.contains("for Cursor"))
+        #expect(command.prompt.contains("for Grok Build"))
     }
 
     @Test func theScriptAddsEachSourceWithItsInputClosed() {

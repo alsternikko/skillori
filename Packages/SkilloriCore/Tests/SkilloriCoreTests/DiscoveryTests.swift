@@ -47,6 +47,24 @@ import Testing
         #expect(inventory.installations.filter { $0.displayName == "copied" }.count == 2)
     }
 
+    /// Cursor became Grok Build on 2026-11-30. The desktop app still reads `.cursor`; the terminal
+    /// (`grok`) reads `.grok` and the shared `~/.agents/skills`. Ids stay as they were.
+    @Test func grokBuildDesktopAndTerminalReadTheirOwnFolders() throws {
+        let home = try makeHome()
+        defer { home.remove() }
+        try home.skill(".grok/skills/terminal-only", name: "terminal-only")
+        let inventory = DiscoveryEngine(home: home.root).scan()
+
+        let terminal = inventory.installations.first { $0.displayName == "terminal-only" }
+        #expect(terminal?.agents == [.grok])
+        let animate = inventory.installations.first { $0.displayName == "animate" }
+        #expect(animate?.agents.contains(.cursor) == true)
+        #expect(animate?.agents.contains(.grok) == true)
+        #expect(Agent.cursor.id == "cursor" && Agent.cursor.displayName == "Grok Build")
+        #expect(Agent.grok.id == "grok" && Agent.grok.displayName == "Grok Build Terminal")
+        #expect(ShareCommand.installerID(for: .grok) == "grok")
+    }
+
     @Test func excludesOrphanedVersionsAndMarketplaceClones() throws {
         let home = try makeHome()
         defer { home.remove() }

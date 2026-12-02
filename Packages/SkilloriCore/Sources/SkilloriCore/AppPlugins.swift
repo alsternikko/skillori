@@ -1,9 +1,10 @@
 import Foundation
 
-/// Reads what Cursor and Codex leave in their plugin folders: each installed plugin sits in
-/// `plugins/cache/<marketplace>/<plugin>/<revision>/`, with a manifest that names its version
-/// and often its repository. Cursor keeps many plugins as git checkouts, whose remote is
-/// better evidence of the source than what a manifest says about itself.
+/// Reads what Grok Build (formerly Cursor) and Codex leave in their plugin folders: each
+/// installed plugin sits in `plugins/cache/<marketplace>/<plugin>/<revision>/`, with a manifest
+/// that names its version and often its repository. Grok Build keeps many plugins as git
+/// checkouts, whose remote is better evidence of the source than what a manifest says about
+/// itself.
 ///
 /// Nothing is run: `.git/config` and the manifest are read as text. Codex's `config.toml` is
 /// read only for its `[plugins."…"]` tables and their `enabled` line.
@@ -16,7 +17,7 @@ public enum AppPlugins {
         let manifestPath: String
     }
 
-    public static let cursor = App(name: "Cursor", idPrefix: "cursor:", folder: ".cursor", manifestPath: ".cursor-plugin/plugin.json")
+    public static let cursor = App(name: "Grok Build", idPrefix: "cursor:", folder: ".cursor", manifestPath: ".cursor-plugin/plugin.json")
     public static let codex = App(name: "Codex", idPrefix: "codex:", folder: ".codex", manifestPath: ".codex-plugin/plugin.json")
 
     /// The file Codex leaves in the folder of a plugin it installed from its remote catalog,

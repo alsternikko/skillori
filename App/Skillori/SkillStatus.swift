@@ -31,8 +31,8 @@ enum SkillStatus: Equatable {
     case managed
     /// A Claude Code plugin whose marketplace has a newer version. Skillori can run Claude Code's update.
     case ownerUpdate(owner: String, upstream: String)
-    /// A Cursor or Codex plugin whose source has a newer version than the one installed. The app
-    /// brings new versions itself, once its own catalog has them, so there is nothing to do.
+    /// A Grok Build or Codex plugin whose source has a newer version than the one installed. The
+    /// app brings new versions itself, once its own catalog has them, so there is nothing to do.
     case sourceAhead(owner: String, upstream: String)
     /// A plugin folder the app no longer reads: Codex does not count it as installed. `replacement`
     /// is the plugin id Codex offers it under now, when Codex has not added that one yet.

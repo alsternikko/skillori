@@ -2,6 +2,8 @@
 
 **Kontrollerad:** 11 november 2026 · **Lokal maskin:** macOS 27.0.1, Claude Code 2.1.252
 
+**2 december 2026:** Cursor heter Grok Build sedan 30 november ([grok.com](https://grok.com/news/cursor-is-now-grok-build)). Skrivbordsappen läser fortfarande `.cursor`, och pluginmanifestet heter fortfarande `.cursor-plugin/plugin.json` ([plugins](https://docs.grok.com/build/agents-window/plugins)). Terminalen `grok` läser `.grok`. Bara mappen `~/.agents/skills/` läses av båda.
+
 **Märkning**
 
 | Märkning | Betydelse |
@@ -19,7 +21,8 @@ Varje rad ska verifieras igen innan adapterregeln går till release. Sökvägar 
 | Agent | Globala rötter | Projektrötter | Källa |
 | --- | --- | --- | --- |
 | **Claude Code** | `~/.claude/skills/` **D L**, `~/.claude/skills/synced/` (claude.ai, skrivskyddat, skrivs över) **D**, enterprise `/Library/Application Support/ClaudeCode/.claude/skills/` **D/H**, `CLAUDE_CONFIG_DIR` flyttar allt **D** | `.claude/skills/` i startkatalog och föräldrar upp till repo-roten, nästlade `<subdir>/.claude/skills/`, `--add-dir` **D** | [skills](https://code.claude.com/docs/en/skills), [managed settings](https://code.claude.com/docs/en/managed-settings) |
-| **Cursor** | `~/.cursor/skills/`, `~/.agents/skills/`, kompatibilitet `~/.claude/skills/`, `~/.codex/skills/` **D**; inbyggda `~/.cursor/skills-cursor/` **L** | `.cursor/skills/`, `.agents/skills/`, `.claude/skills/`, `.codex/skills/`, nästlade **D** | [Cursor skills](https://cursor.com/docs/context/skills) |
+| **Grok Build** (hette Cursor till 30 nov 2026) | `~/.cursor/skills/`, `~/.agents/skills/`, kompatibilitet `~/.claude/skills/`, `~/.codex/skills/` **D**; inbyggda `~/.cursor/skills-cursor/` **L** | `.cursor/skills/`, `.agents/skills/`, `.claude/skills/`, `.codex/skills/`, nästlade **D** | [Cursor skills](https://cursor.com/docs/context/skills), [Grok Build skills](https://docs.grok.com/build/agents-window/skills) |
+| **Grok Build Terminal** (`grok`) | `~/.grok/skills/`, `~/.agents/skills/`, extra vägar i `~/.grok/config.toml` `[skills] paths`, läser även Claude Codes skills och plugins **D** | `.grok/skills/` upp till repo-roten **D** | [Grok Build: skills, plugins](https://docs.grok.com/build/features/skills-plugins-marketplaces) |
 | **Codex** | `~/.agents/skills/` **D**, `~/.codex/skills/` **3P L** (skill-installer skriver hit, saknas i officiell doc), `~/.codex/skills/.system/` **L**, admin `/etc/codex/skills` **D** | `.agents/skills/` från cwd upp till repo-roten **D** | [Codex skills](https://learn.chatgpt.com/docs/build-skills) |
 | **Gemini CLI** | `~/.gemini/skills/`, `~/.agents/skills/` **D L**, extensions `~/.gemini/extensions/*/skills/` **D** | `.gemini/skills/`, `.agents/skills/` **D** | [Gemini CLI skills](https://geminicli.com/docs/cli/skills/) |
 | **Antigravity** | `~/.gemini/config/skills/` **D L**, plugins `~/.gemini/config/plugins/*/skills/`, `~/.gemini/antigravity-cli/skills/`, legacy `~/.gemini/antigravity/skills/` **D** | `.agents/skills/` upp till repo-rot, legacy `.agent/skills/` **D** | [Antigravity skills](https://antigravity.google/docs/skills) |
@@ -40,7 +43,7 @@ Varje rad ska verifieras igen innan adapterregeln går till release. Sökvägar 
 | --- | --- | --- | --- | --- |
 | **Claude Code** | `~/.claude/plugins/cache/<mkt>/<plugin>/<version>/skills/*/SKILL.md` **D L**; gamla versioner får `.orphaned_at` och raderas efter 14 dagar **D** | `installed_plugins.json` (scope, installPath, version, `gitCommitSha` **L**), `known_marketplaces.json` (källrepo, autoUpdate), `known_marketplaces_claudeai.json`, `flagged-plugins.json` **D** | **`claude plugin list --json`** (id, version, scope, enabled, installPath, projectPath, errors) **D**; `claude plugin marketplace list --json` (fält odokumenterade) | Bäst stödd. Använd CLI i första hand och filer som reserv. `marketplaces/` är kloner och **ska inte räknas** |
 | **Claude Desktop / Cowork** | `~/Library/Application Support/Claude/local-agent-mode-sessions/…` **L** | – | – | Interna sessionskopior. Visa som "Managed by Claude" och deduplicera. Låg prioritet |
-| **Cursor** | `~/.cursor/plugins/cache/<mkt>/<plugin>/<commit-sha>/` **L**; lokal dev `~/.cursor/plugins/local` **D** | Manifest `.cursor-plugin/plugin.json` **D**; installationsmetadata – | – | Commit-SHA i sökvägen ger revision. Källrepo måste härledas (H) |
+| **Grok Build** (f.d. Cursor) | `~/.cursor/plugins/cache/<mkt>/<plugin>/<commit-sha>/` **L**; lokal dev `~/.cursor/plugins/local` **D** | Manifest `.cursor-plugin/plugin.json` **D**; installationsmetadata – | – | Commit-SHA i sökvägen ger revision. Källrepo måste härledas (H) |
 | **Codex** | `~/.codex/plugins/cache/<mkt>/<plugin>/<version>/` **D L** | Aktivering i `~/.codex/config.toml` `[plugins."x@y"]`, `[marketplaces.*]` **D L** | – (endast TUI `/plugins`) | Läs TOML. Undanta `~/.codex/.tmp/` (600+ katalogkopior) |
 | **Gemini CLI** | `~/.gemini/extensions/*/skills/` **D** | – | `gemini skills list --all`, `gemini extensions list` (JSON –) | Läs kataloger |
 | **Antigravity** | `~/.gemini/config/plugins/*/skills/` **D** | – | `agy plugin list --json` **D** | Lovande CLI. Verifiera format |

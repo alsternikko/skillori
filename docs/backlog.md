@@ -61,6 +61,7 @@ Att prova:
 - [ ] Sitemap-steget i `release.sh` i en riktig release (det är bara provat på en kopia av sajten).
 - [ ] En riktig `npx skills update` via körknappen.
 - [ ] Klickflödet för Link source.
+- [ ] Grok Build (f.d. Cursor, bytte namn 30 november): bevaka om `Cursor.app` byter namn på disken (Skillori letar redan efter båda namnen), om `~/.cursor` eller `.cursor-plugin/plugin.json` flyttar (då behövs nya rotregler, de gamla behålls) och om pluginkatalogen på cursor.com/marketplace flyttar. Se `docs/grok-build-namnbyte-plan-2026-12-02.md`.
 - ✅ Att ändra bibliotekets storlek (15 november): fungerar, och fönstret stannar nu vid 900×520 när man drar det mindre (det krympte förbi gränsen i 0.1.0).
 
 Beslut:

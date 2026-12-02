@@ -102,7 +102,7 @@ struct FirstStartView: View {
     }
 
     private var knownAgents: [Agent] {
-        [.claudeCode, .cursor, .codex, .geminiCLI, .antigravity, .openCode, .kiro, .copilot, .amp, .droid, .devin, .goose]
+        [.claudeCode, .cursor, .grok, .codex, .geminiCLI, .antigravity, .openCode, .kiro, .copilot, .amp, .droid, .devin, .goose]
     }
 
     // MARK: Step 3

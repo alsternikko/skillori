@@ -692,7 +692,12 @@ struct AppPage: View {
         HStack(spacing: 16) {
             AppMark(app: app, size: 40)
             VStack(alignment: .leading, spacing: 4) {
-                Text(app).font(TypeRole.sans(28, .medium)).tracking(-0.5)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(app).font(TypeRole.sans(28, .medium)).tracking(-0.5)
+                    if let former = Assist.formerNames[app] {
+                        DataText("formerly \(former)").foregroundStyle(Palette.ink2)
+                    }
+                }
                 Text(summary.map(sentence) ?? "")
                     .font(TypeRole.sans(13)).foregroundStyle(Palette.ink2)
             }

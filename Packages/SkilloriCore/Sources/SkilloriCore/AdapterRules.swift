@@ -13,7 +13,10 @@ public struct Agent: Hashable, Sendable, Comparable {
     public static func < (a: Agent, b: Agent) -> Bool { a.displayName < b.displayName }
 
     public static let claudeCode = Agent("claude-code", "Claude Code")
-    public static let cursor = Agent("cursor", "Cursor")
+    /// The Grok Build desktop app, called Cursor until 30 November 2026. Its folders still say `.cursor`.
+    public static let cursor = Agent("cursor", "Grok Build")
+    /// The Grok Build terminal (`grok`), which reads `.grok` rather than the desktop app's `.cursor`.
+    public static let grok = Agent("grok", "Grok Build Terminal")
     public static let codex = Agent("codex", "Codex")
     public static let geminiCLI = Agent("gemini-cli", "Gemini CLI")
     public static let antigravity = Agent("antigravity", "Antigravity")
@@ -110,20 +113,21 @@ public struct RootRule: Sendable {
 }
 
 /// Adapter rules. Sources: docs/research/kompatibilitetsmatris.md (checked 2026-11-11) and the
-/// agents' own documentation plus the `npx skills` agent table (checked 2026-11-16). These are
+/// agents' own documentation plus the `npx skills` agent table (checked 2026-11-16; Grok Build,
+/// formerly Cursor, checked 2026-12-02 against docs.grok.com/build). These are
 /// data, not logic: adding an agent should only touch this file.
 public enum AdapterRules {
-    public static let rulesVersion = "0.2 (2026-11-16)"
+    public static let rulesVersion = "0.3 (2026-12-02)"
 
     /// Agents documented to read the shared `.agents/skills` root.
     static let sharedAgents: [Agent] = [.codex, .cursor, .geminiCLI, .copilot, .openCode, .amp, .droid, .devin, .goose]
     /// Agents documented to read `.claude/skills` in addition to Claude Code itself.
-    static let claudeCompatible: [Agent] = [.claudeCode, .cursor, .copilot, .openCode, .amp, .goose]
+    static let claudeCompatible: [Agent] = [.claudeCode, .cursor, .copilot, .openCode, .amp, .goose, .grok]
 
     /// Where the Claude desktop app keeps what it downloads for chat and Cowork.
     private static let claudeApp = "Library/Application Support/Claude/local-agent-mode-sessions"
 
-    /// Claude Code adds manifest paths to `skills/`; Cursor and Codex read them instead of it.
+    /// Claude Code adds manifest paths to `skills/`; Grok Build and Codex read them instead of it.
     static let claudePlugin = PluginLayout(manifests: [".claude-plugin/plugin.json"], customPathsReplaceDefault: false)
     static let cursorPlugin = PluginLayout(manifests: [".cursor-plugin/plugin.json"], customPathsReplaceDefault: true)
     static let codexPlugin = PluginLayout(manifests: [".codex-plugin/plugin.json"], customPathsReplaceDefault: true)
@@ -133,7 +137,7 @@ public enum AdapterRules {
 
     /// Plugins Claude Code has installed. Also used for the folders its install record names.
     static let claudeCodePlugins = RootRule(
-        ".claude/plugins/cache/*/*/*", .personal, [.claudeCode, .amp],
+        ".claude/plugins/cache/*/*/*", .personal, [.claudeCode, .amp, .grok],
         ownership: .managed(by: "Claude Code plugin"), inactiveMarker: ".orphaned_at", plugin: claudePlugin,
         note: "Installed Claude Code plugin versions")
 
@@ -150,7 +154,7 @@ public enum AdapterRules {
     ]
 
     public static let personal: [RootRule] = [
-        RootRule(".agents/skills", .personal, sharedAgents, note: "Shared root; canonical copy for `npx skills`"),
+        RootRule(".agents/skills", .personal, sharedAgents + [.grok], note: "Shared root; canonical copy for `npx skills`"),
         RootRule(".agent/skills", .personal, [.droid], note: "Shared root, older spelling"),
         RootRule(".claude/skills", .personal, claudeCompatible, note: "Claude Code personal skills"),
         RootRule(".claude/skills/synced", .personal, [.claudeCode], ownership: .managed(by: "claude.ai"),
@@ -161,13 +165,14 @@ public enum AdapterRules {
         RootRule("\(claudeApp)/*/*/rpm/*", .personal, [.claudeDesktop],
                  ownership: .managed(by: "Claude app plugin"), plugin: claudePlugin,
                  note: "Plugins installed in the Claude app"),
-        RootRule(".cursor/skills", .personal, [.cursor], note: "Cursor personal skills"),
-        RootRule(".cursor/skills-cursor", .personal, [.cursor], ownership: .managed(by: "Cursor"),
-                 note: "Built into Cursor"),
+        RootRule(".cursor/skills", .personal, [.cursor], note: "Grok Build personal skills"),
+        RootRule(".cursor/skills-cursor", .personal, [.cursor], ownership: .managed(by: "Grok Build"),
+                 note: "Built into Grok Build"),
         RootRule(".cursor/plugins/cache/*/*/*", .personal, [.cursor],
-                 ownership: .managed(by: "Cursor plugin"), plugin: cursorPlugin, note: "Installed Cursor plugins"),
+                 ownership: .managed(by: "Grok Build plugin"), plugin: cursorPlugin, note: "Installed Grok Build plugins"),
         RootRule(".cursor/plugins/local/*", .personal, [.cursor],
-                 ownership: .managed(by: "Cursor plugin"), plugin: cursorPlugin, note: "Local Cursor plugins"),
+                 ownership: .managed(by: "Grok Build plugin"), plugin: cursorPlugin, note: "Local Grok Build plugins"),
+        RootRule(".grok/skills", .personal, [.grok], note: "Grok Build Terminal personal skills"),
         RootRule(".codex/skills", .personal, [.codex, .cursor], note: "Codex skill-installer target"),
         RootRule(".codex/skills/.system", .personal, [.codex], ownership: .managed(by: "Codex"),
                  note: "Built into Codex"),
@@ -221,7 +226,8 @@ public enum AdapterRules {
         RootRule(".agents/skills", .project, sharedAgents, note: "Shared project root"),
         RootRule(".agent/skills", .project, [.droid, .antigravity], note: "Shared project root, older spelling"),
         RootRule(".claude/skills", .project, claudeCompatible, note: "Claude Code project skills"),
-        RootRule(".cursor/skills", .project, [.cursor], note: "Cursor project skills"),
+        RootRule(".cursor/skills", .project, [.cursor], note: "Grok Build project skills"),
+        RootRule(".grok/skills", .project, [.grok], note: "Grok Build Terminal project skills"),
         RootRule(".codex/skills", .project, [.cursor, .codex], note: "Codex compatibility root"),
         RootRule(".github/skills", .project, [.copilot], note: "GitHub Copilot project skills"),
         RootRule(".gemini/skills", .project, [.geminiCLI], note: "Gemini CLI workspace skills"),
@@ -265,7 +271,6 @@ public enum AdapterRules {
         ("deepagents", "Deep Agents", ".deepagents/agent/skills", nil),
         ("firebender", "Firebender", ".firebender/skills", nil),
         ("forge", "ForgeCode", ".forge/skills", ".forge/skills"),
-        ("grok", "Grok Build", ".grok/skills", ".grok/skills"),
         ("hermes", "Hermes Agent", ".hermes/skills", ".hermes/skills"),
         ("iflow", "iFlow CLI", ".iflow/skills", ".iflow/skills"),
         ("inferencesh", "inference.sh", ".inferencesh/skills", ".inferencesh/skills"),

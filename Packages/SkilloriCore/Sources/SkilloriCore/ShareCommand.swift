@@ -104,7 +104,7 @@ public struct ShareCommand: Equatable, Sendable {
     /// has none, or when the two have not been matched against the installer's own list.
     public static func installerID(for agent: Agent) -> String? {
         switch agent {
-        case .claudeCode, .cursor, .codex, .geminiCLI, .antigravity, .copilot, .openCode, .amp, .droid, .goose: agent.id
+        case .claudeCode, .cursor, .grok, .codex, .geminiCLI, .antigravity, .copilot, .openCode, .amp, .droid, .goose: agent.id
         case .kiro: "kiro-cli"
         default: nil
         }

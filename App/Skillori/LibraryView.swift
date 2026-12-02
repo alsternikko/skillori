@@ -295,7 +295,7 @@ extension LibraryView {
             ("library", LibraryView()),
             ("library-mine", LibraryView(path: [.mine])),
             ("library-apps", LibraryView(path: [.apps])),
-            ("library-app-cursor", LibraryView(path: [.apps, .app("Cursor")])),
+            ("library-app-grok-build", LibraryView(path: [.apps, .app("Grok Build")])),
             ("library-app-codex", LibraryView(path: [.apps, .app("Codex")])),
             ("library-app-claude-code", LibraryView(path: [.apps, .app("Claude Code")])),
             ("library-folders", LibraryView(path: [.folders])),

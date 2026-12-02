@@ -247,7 +247,7 @@ private actor Gauge {
 @Suite struct AppPluginTests {
     private func makeHome() throws -> TempTree {
         let home = try TempTree()
-        // Cursor: one plugin as a git checkout, one plain folder with a manifest.
+        // Grok Build (formerly Cursor): one plugin as a git checkout, one plain folder with a manifest.
         let checkout = ".cursor/plugins/cache/cursor-public/vercel/3b472643cbb1a42479d99b0c9a1d27b8bc84aaa7"
         try home.file("\(checkout)/.cursor-plugin/plugin.json", #"{"name":"vercel","version":"0.53.0","repository":"https://github.com/someone/else"}"#)
         try home.file("\(checkout)/.git/config", "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/vercel/vercel-plugin.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n")
@@ -287,7 +287,7 @@ private actor Gauge {
         #expect(vercel?.isCheckout == true)
         #expect(vercel?.commit == "3b472643cbb1a42479d99b0c9a1d27b8bc84aaa7")
         #expect(vercel?.version == "0.53.0")
-        #expect(vercel?.app == "Cursor")
+        #expect(vercel?.app == "Grok Build")
         let gmail = records.first { $0.name == "gmail" }
         #expect(gmail?.repository == "cursor/plugins")
         #expect(gmail?.isCheckout == false)

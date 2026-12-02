@@ -153,8 +153,8 @@ enum Assist {
                              button: "Copy command", act: .copy(script.installCommand), page: .skill(installation.id)))
         }
         // Claude Code plugins, which Skillori can update by running Claude Code's own update.
-        // Cursor and Codex bring new versions of their plugins themselves, so a newer version at
-        // a source is not something for the reader to do; it waits on the app's page.
+        // Grok Build and Codex bring new versions of their plugins themselves, so a newer version
+        // at a source is not something for the reader to do; it waits on the app's page.
         let plugins = store.pluginUpdates.sorted { $0.title < $1.title }
         if !plugins.isEmpty {
             let runner = store.pluginUpdater
@@ -365,7 +365,7 @@ enum Assist {
 
     // MARK: The apps
 
-    /// An app that brings skills of its own, such as Cursor with its plugins.
+    /// An app that brings skills of its own, such as Grok Build with its plugins.
     struct AppSummary: Identifiable {
         let name: String
         let installations: [Installation]
@@ -415,11 +415,14 @@ enum Assist {
         }
     }
 
+    /// Names an app went by before, for people who still know it by them.
+    static let formerNames: [String: String] = ["Grok Build": "Cursor"]
+
     static func agent(forApp app: String) -> Agent? {
         switch app {
         case "Claude Code": .claudeCode
         case "Claude": .claudeDesktop
-        case "Cursor": .cursor
+        case "Grok Build": .cursor
         case "Codex": .codex
         default: Agent.all.first { $0.displayName == app }
         }
@@ -483,7 +486,7 @@ enum Assist {
 }
 
 private extension Agent {
-    static let all: [Agent] = [.claudeCode, .cursor, .codex, .geminiCLI, .antigravity, .copilot, .openCode, .amp, .kiro,
+    static let all: [Agent] = [.claudeCode, .cursor, .grok, .codex, .geminiCLI, .antigravity, .copilot, .openCode, .amp, .kiro,
                                .droid, .devin, .goose, .claudeDesktop]
 }
 
@@ -946,8 +949,18 @@ struct SearchResults: View {
         var seen = Set<String>()
         let unique = hits.filter { seen.insert(Assist.app(of: $0) + "/" + $0.displayName.lowercased()).inserted }
             .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        // An app found by its name, or by the name it went by before, leads to its page.
+        let apps = Assist.apps(store).filter { app in
+            ([app.name] + [Assist.formerNames[app.name]].compactMap { $0 }).contains { $0.localizedCaseInsensitiveContains(query) }
+        }
         return ScrollView {
             LazyVStack(spacing: 0) {
+                ForEach(apps) { app in
+                    let former = Assist.formerNames[app.name].map { "Formerly \($0) · " } ?? ""
+                    SkillLine(name: app.name, description: former + Assist.contents(app), note: ("App", .outline)) {
+                        open(.app(app.name))
+                    }
+                }
                 ForEach(unique) { installation in
                     let app = Assist.app(of: installation)
                     SkillLine(name: installation.displayName, description: installation.frontmatter.description,
@@ -955,7 +968,7 @@ struct SearchResults: View {
                         open(.skill(installation.id))
                     }
                 }
-                if unique.isEmpty {
+                if unique.isEmpty && apps.isEmpty {
                     Text("No skill matches “\(query)”.").font(TypeRole.sans(13)).foregroundStyle(Palette.ink2)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(16)
                 }

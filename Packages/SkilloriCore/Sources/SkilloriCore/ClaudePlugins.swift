@@ -20,12 +20,12 @@ public struct PluginRecord: Sendable, Hashable, Codable {
     public let marketplaceRepository: String?
     /// Where the marketplace says the plugin is, as of the local clone.
     public let origin: PluginOrigin?
-    /// The app that installed it and updates it: Claude Code, Cursor or Codex.
+    /// The app that installed it and updates it: Claude Code, Grok Build or Codex.
     public var app: String = "Claude Code"
-    /// For Cursor and Codex: the plugin's own repository on GitHub, `owner/repo`, from its git
+    /// For Grok Build and Codex: the plugin's own repository on GitHub, `owner/repo`, from its git
     /// checkout or, failing that, from the `repository` its manifest names.
     public var repository: String? = nil
-    /// For Cursor and Codex: the manifest inside the plugin folder, such as `.cursor-plugin/plugin.json`.
+    /// For Grok Build and Codex: the manifest inside the plugin folder, such as `.cursor-plugin/plugin.json`.
     public var manifestPath: String? = nil
     /// The plugin folder is a git checkout of `repository`, so the manifest sits at its top.
     public var isCheckout = false
@@ -204,7 +204,7 @@ public struct PluginChecker: Sendable {
         }
     }
 
-    /// A Cursor or Codex plugin: the version in its manifest now, at the top of its repository's
+    /// A Grok Build or Codex plugin: the version in its manifest now, at the top of its repository's
     /// default branch, against the version installed. A newer version there is what the app
     /// would install next; a commit without a new version is not counted as an update.
     private func checkManifest(of record: PluginRecord,

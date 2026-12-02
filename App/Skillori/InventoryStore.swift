@@ -481,7 +481,7 @@ final class InventoryStore {
                 return .leftBehind(owner: plugin.app, replacement: codex.replacement(for: Self.codexKey(plugin)))
             }
             if case .updateAvailable(let upstream) = pluginReadings[plugin.id]?.state, Self.isAhead(upstream, of: plugin) {
-                // Only Claude Code's update is one Skillori can run. Cursor and Codex bring theirs.
+                // Only Claude Code's update is one Skillori can run. Grok Build and Codex bring theirs.
                 return plugin.app == "Claude Code" ? .ownerUpdate(owner: plugin.app, upstream: upstream)
                     : .sourceAhead(owner: plugin.app, upstream: upstream)
             }
@@ -616,7 +616,7 @@ final class InventoryStore {
     }
 
     /// Claude Code plugins whose marketplace has a newer version: the plugin updates Skillori can
-    /// run. Cursor and Codex bring new versions themselves, so theirs are not on this list.
+    /// run. Grok Build and Codex bring new versions themselves, so theirs are not on this list.
     var pluginUpdates: [PluginRecord] {
         guard checksEnabled else { return [] }
         return pluginRecords.filter {
