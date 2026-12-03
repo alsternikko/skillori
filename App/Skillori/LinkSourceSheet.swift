@@ -170,8 +170,9 @@ struct LinkSourceSheet: View {
         case .package(let info):
             VStack(alignment: .leading, spacing: 6) {
                 viaLine
-                Text(info.site.map { "\(info.package) installs skills from \($0.host.map(Self.bare) ?? $0.absoluteString) with your own key." }
-                     ?? "\(info.package) installs skills with your own key.")
+                let keyless = InstallerRecipe.recipe(for: info.package) != nil
+                let place = info.site.map { " from " + ($0.host.map(Self.bare) ?? $0.absoluteString) } ?? ""
+                Text(keyless ? "\(info.package) installs skills\(place). It needs no key." : "\(info.package) installs skills\(place) with your own key.")
                     .font(TypeRole.sans(13, .medium))
                     .fixedSize(horizontal: false, vertical: true)
                 if let summary = info.summary, !summary.isEmpty {
@@ -180,13 +181,14 @@ struct LinkSourceSheet: View {
                         .foregroundStyle(Palette.ink2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if PackageInstaller.arguments(in: text) != nil {
+                if !keyless, PackageInstaller.arguments(in: text) != nil {
                     Toggle("Keep my key in the Keychain, so Skillori can check for new versions", isOn: $keepKey)
                         .toggleStyle(.checkbox)
                         .font(TypeRole.sans(12.5))
                         .padding(.top, 4)
                 }
-                Text(PackageInstaller.arguments(in: text) != nil && keepKey
+                Text(keyless ? "To check, Skillori runs the installer now and then into a folder of its own, with options that keep it to the skill, compares what it gets with this copy, and removes the folder."
+                     : PackageInstaller.arguments(in: text) != nil && keepKey
                      ? "To check, Skillori runs the installer now and then into a folder of its own, compares what it gets with this copy, and removes the folder. Your key stays in your Keychain and goes only where the installer sends it."
                      : "Skillori keeps only the installer’s name. Without your key it can’t see new versions; you can add it later from the skill’s page.")
                     .font(TypeRole.sans(12))

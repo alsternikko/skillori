@@ -53,6 +53,36 @@ if let index = arguments.firstIndex(of: "--find-installer"), arguments.count > i
         exit(1)
     }
 }
+// `--find-sources <skill folder> [owner/repo]`: what Find sources has to go on for one skill with no source,
+// the way the app gathers it: the installer its stamp names, what its own file says, its sites'
+// front pages, then the search.
+if let index = arguments.firstIndex(of: "--find-sources"), arguments.count > index + 1 {
+    let folder = URL(fileURLWithPath: arguments[index + 1])
+    guard let local = try? LocalSkill(name: folder.lastPathComponent, folder: folder) else { print("Can't read \(folder.path)"); exit(1) }
+    print("\(local.name) · \(local.treeID.prefix(7))" + (local.unstamped.map { " · stamped by \($0.tool), without: \($0.treeID.prefix(7))" } ?? ""))
+    if let tool = local.stampTool {
+        print("  stamp names " + (InstallerRecipe.recipe(forStamp: tool).map { "\($0.package), an installer Skillori runs without a key" } ?? "an installer Skillori doesn't know"))
+    }
+    let text = (local.unstamped?.skillFile ?? local.skillFile).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    let own = SourcePage.skillLeads(in: text)
+    print("  sites in SKILL.md: \(own.sites.isEmpty ? "none" : own.sites.joined(separator: ", "))")
+    var leads = own.leads
+    for site in own.sites {
+        if case .success(let found) = await PageReader().leads(at: URL(string: "https://\(site)/")!) { leads += found }
+    }
+    for lead in leads { print("  lead: \(lead.line)") }
+    var repositories = leads.compactMap { lead -> UpstreamSource? in if case .github(let source) = lead.source { source } else { nil } }
+    // `--find-sources <folder> <owner/repo>` also looks in a repository you name.
+    if arguments.count > index + 2, !arguments[index + 2].hasPrefix("--"), let named = UpstreamSource(source: arguments[index + 2], sourceURL: nil) {
+        repositories.insert(named, at: 0)
+    }
+    let search = await SourceFinder().search(for: local, pageSources: repositories, pageVia: own.sites.first ?? "its site")
+    if search.proposals.isEmpty { print("  no repository found" + (search.problem.map { " (\($0.rawValue))" } ?? "")) }
+    for proposal in search.proposals {
+        print("  \(proposal.source.name) › \(proposal.subpath) · \(proposal.evidence)" + (proposal.unstamped.map { " · without \($0)'s stamp" } ?? "") + " · via \(proposal.via)")
+    }
+    exit(0)
+}
 var findSource: (repository: String, skill: String)?
 if let index = arguments.firstIndex(of: "--find-source"), arguments.count > index + 2 {
     findSource = (arguments[index + 1], arguments[index + 2])

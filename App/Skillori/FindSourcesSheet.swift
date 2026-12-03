@@ -62,7 +62,7 @@ struct FindSourcesSheet: View {
                 .font(TypeRole.sans(20, .medium))
                 .tracking(-0.4)
                 .padding(.top, 14)
-            Text("Skillori asks the mdskills.ai registry where each skill lives, and looks in the repositories your other skills come from and a few large collections on GitHub. It compares what it finds with the files on this Mac, earlier versions included. For a skill that came from a site, it also reads the site’s pages and asks npm for its installer. Only skill, repository and site names are sent. Nothing is changed until you choose.")
+            Text("Skillori asks the mdskills.ai registry where each skill lives, and looks in the repositories your other skills come from and a few large collections on GitHub. It compares what it finds with the files on this Mac, earlier versions included. For a skill that came from a site, or links to one in its own file, it also reads the site’s pages and asks npm for its installer. Files an installer has stamped are compared without the stamp, and the stamp says which installer wrote them. Only skill, repository and site names are sent. Nothing is changed until you choose.")
                 .font(TypeRole.sans(12))
                 .lineSpacing(2)
                 .foregroundStyle(Palette.ink2)
@@ -323,7 +323,7 @@ struct FindSourcesSheet: View {
     private func installerChoice(_ info: PackageInfo, in group: InventoryStore.UnlinkedGroup) -> some View {
         let id = Self.choiceID(info)
         let isChosen = chosen[group.id] == id
-        let site = info.installer.name
+        let stamped = store.stampedInstaller(of: group) == info.package
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(isChosen ? "●" : "○").font(TypeRole.mono(11.5))
             VStack(alignment: .leading, spacing: 3) {
@@ -333,10 +333,9 @@ struct FindSourcesSheet: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
-                    StatusChip("Same site", kind: .neutral, mark: "↻")
+                    if stamped { StatusChip("Wrote these", kind: .neutral, mark: "●") } else { StatusChip("Same site", kind: .neutral, mark: "↻") }
                 }
-                Text("\(group.name) came from \(site), and this is \(site)’s installer. It fetches the skills with your own key, "
-                     + "so Skillori can’t see new versions. You run it again to update. Found via npm.")
+                Text(installerSentence(info, in: group, stamped: stamped))
                     .font(TypeRole.sans(12))
                     .foregroundStyle(Palette.ink2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -350,6 +349,19 @@ struct FindSourcesSheet: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /// What speaks for an installer, and how Skillori keeps up with it.
+    private func installerSentence(_ info: PackageInfo, in group: InventoryStore.UnlinkedGroup, stamped: Bool) -> String {
+        let site = info.installer.name
+        let keyless = InstallerRecipe.recipe(for: info.package) != nil
+        var text = stamped
+            ? "Every file of \(group.name) carries this installer’s stamp, so it wrote them."
+            : "\(group.name) came from \(site), and this is \(site)’s installer."
+        text += keyless
+            ? " It needs no key: Skillori checks for new versions by running it into a folder of its own, and Update has it put them in place."
+            : " It fetches the skills with your own key, so Skillori can’t see new versions. You run it again to update."
+        return text + " Found via npm."
     }
 
     private func find() async {
@@ -377,8 +389,12 @@ struct FindSourcesSheet: View {
                 break
             }
             findings[group.id] = .found(search)
-            // Tick only what is proven and can be followed: not a name alone, not a folder that is gone.
-            if let best = search.proposals.first, best.evidence.isConfirmed, !best.folderGone {
+            // The installer that stamped the files wrote them, whatever a repository has: it is
+            // what keeps the stamps in step, and following a repository would drop them.
+            if let package = store.stampedInstaller(of: group), let info = installers[group.id]?.first(where: { $0.package == package }) {
+                chosen[group.id] = Self.choiceID(info)
+            } else if let best = search.proposals.first, best.evidence.isConfirmed, !best.folderGone {
+                // Tick only what is proven and can be followed: not a name alone, not a folder that is gone.
                 chosen[group.id] = best.id
             }
         }

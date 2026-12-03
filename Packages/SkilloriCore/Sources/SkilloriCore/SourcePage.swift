@@ -34,11 +34,13 @@ public enum SourcePage {
 
     /// Commands first, as they say how the skills are installed. Repository links only when the
     /// page shows no command, since every page links to repositories that are not the skill's.
-    public static func leads(in html: String) -> [PageLead] {
+    /// `site` is the page's own site: an installer published under its name (`@ls.graphics/…` on
+    /// ls.graphics) is read as the site's installer, whatever the package is called.
+    public static func leads(in html: String, site: String? = nil) -> [PageLead] {
         let text = flatten(html)
         var found: [PageLead] = []
         func add(_ lead: PageLead) { if !found.contains(where: { $0.id == lead.id }) { found.append(lead) } }
-        for lead in commands(in: text) { add(lead) }
+        for lead in commands(in: text, sites: site.map { [$0] } ?? []) { add(lead) }
         if found.isEmpty {
             // Links live in the tags' attributes, so they are read before the tags go.
             for lead in repositoryLinks(in: flatten(html, keepingTags: true)).prefix(6) { add(lead) }
@@ -66,7 +68,7 @@ public enum SourcePage {
         String(token).trimmingCharacters(in: trailing)
     }
 
-    static func commands(in text: String) -> [PageLead] {
+    static func commands(in text: String, sites: Set<String> = []) -> [PageLead] {
         let tokens = text.split(whereSeparator: \.isWhitespace)
         var leads: [PageLead] = []
         var index = 0
@@ -108,7 +110,8 @@ public enum SourcePage {
                 }
                 let line = "\(runner) \(package) \(package == "skills" ? "add " : "")\(argument)" + (skill.map { " --skill \($0)" } ?? "")
                 leads.append(PageLead(source: .github(repository), subpath: subpath, skill: skill, line: line))
-            } else if package.contains("install"), let installer = PackageInstaller("npx " + package) {
+            } else if package.contains("install") || sites.contains(where: { PackageInstaller.isPublished(package, by: $0) }),
+                      let installer = PackageInstaller("npx " + package) {
                 // An installer of the site's own; whatever follows it, such as a key, is left out.
                 leads.append(PageLead(source: .package(installer), subpath: nil, skill: nil, line: "\(runner) \(package)"))
             }
@@ -130,6 +133,48 @@ public enum SourcePage {
             index += 1
         }
         return nil
+    }
+
+    // MARK: The skill's own words
+
+    /// What a skill's own file says about where it comes from: the sites it links to, and the
+    /// install commands it shows (`npx -y @ls.graphics/connect@latest`). Read like a page, and
+    /// nothing in it is run.
+    public static func skillLeads(in text: String) -> (sites: [String], leads: [PageLead]) {
+        let sites = self.sites(in: text)
+        var leads: [PageLead] = []
+        for lead in commands(in: text, sites: Set(sites)) where !leads.contains(where: { $0.id == lead.id }) { leads.append(lead) }
+        return (sites, Array(leads.prefix(4)))
+    }
+
+    /// Places every kind of skill links to, which say nothing about where one comes from.
+    static let commonSites: Set<String> = ["github.com", "githubusercontent.com", "github.io", "npmjs.com", "npmjs.org", "nodejs.org",
+                                           "example.com", "example.org", "localhost", "w3.org", "schema.org", "mozilla.org",
+                                           "google.com", "apple.com", "microsoft.com", "anthropic.com", "claude.ai", "claude.com",
+                                           "openai.com", "chatgpt.com", "cursor.com", "x.com", "twitter.com", "youtube.com",
+                                           "wikipedia.org", "stackoverflow.com", "shields.io", "skills.sh"]
+
+    /// The sites a text's https addresses belong to, as people name them (`mcp.ls.graphics` is
+    /// ls.graphics), in the order they first appear, common ones left out. Three at most.
+    static func sites(in text: String) -> [String] {
+        guard let expression = try? NSRegularExpression(pattern: #"https://[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#) else { return [] }
+        var sites: [String] = []
+        for match in expression.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let found = Range(match.range, in: text), let host = URL(string: String(text[found]))?.host else { continue }
+            let site = baseSite(of: host)
+            guard !commonSites.contains(site), !sites.contains(site) else { continue }
+            sites.append(site)
+            if sites.count == 3 { break }
+        }
+        return sites
+    }
+
+    /// `mcp.ls.graphics` → `ls.graphics`, `docs.acme.co.uk` → `acme.co.uk`.
+    public static func baseSite(of host: String) -> String {
+        let labels = NpmRegistry.siteHost(host).split(separator: ".").map(String.init)
+        guard labels.count > 2 else { return labels.joined(separator: ".") }
+        let keep = ["co", "com", "org", "net", "ac", "gov", "edu"].contains(labels[labels.count - 2]) && labels.last?.count == 2 ? 3 : 2
+        return labels.suffix(keep).joined(separator: ".")
     }
 
     /// GitHub's own pages, which share the shape of a repository's address.
@@ -197,6 +242,6 @@ public struct PageReader: Sendable {
         }
         guard data.count <= SourcePage.maxBytes,
               let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return .failure(.failed) }
-        return .success(SourcePage.leads(in: html))
+        return .success(SourcePage.leads(in: html, site: (response.url ?? url).host.map(SourcePage.baseSite)))
     }
 }

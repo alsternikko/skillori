@@ -268,7 +268,7 @@ struct InstallationDetail: View {
                             .buttonStyle(ValueLinkStyle())
                     }
                     if case .package(let installer) = link.source {
-                        PlateRow("Installer") { value(installer.command, faint: "+ your key") }
+                        PlateRow("Installer") { value(installer.command, faint: InstallerRecipe.recipe(for: installer.package) == nil ? "+ your key" : "no key") }
                     } else {
                         PlateRow("Path in source") { value(link.subpath.isEmpty ? "top level" : link.subpath) }
                     }

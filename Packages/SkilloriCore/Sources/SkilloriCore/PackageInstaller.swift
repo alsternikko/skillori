@@ -97,6 +97,18 @@ public struct PackageInstaller: Hashable, Sendable {
         return part.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || "-._~".contains($0)) }
     }
 
+    /// Whether a package is published under a site's name: `@ls.graphics/connect` by ls.graphics,
+    /// `@interfacecraft/install` by interfacecraft.dev. Only the scope counts, since anyone can
+    /// publish a package whose name merely contains a site's.
+    public static func isPublished(_ package: String, by site: String) -> Bool {
+        guard package.hasPrefix("@"), let slash = package.firstIndex(of: "/") else { return false }
+        let scope = String(package[package.index(after: package.startIndex)..<slash]).lowercased()
+        let site = NpmRegistry.siteHost(site)
+        if scope == site { return true }
+        let name = site.split(separator: ".").dropLast().joined()
+        return name.count >= 3 && scope.filter { $0 != "-" && $0 != "." } == name.filter { $0 != "-" }
+    }
+
     /// The author's site without its scheme when the package names one, else the package.
     public var name: String {
         guard let host = site?.host else { return package }
@@ -262,5 +274,80 @@ extension NpmRegistry {
         // A package named for installing first, and never more than a few.
         return Array(found.sorted { ($0.package.contains("install") ? 0 : 1, $0.package) < ($1.package.contains("install") ? 0 : 1, $1.package) }
             .prefix(3))
+    }
+}
+
+/// An installer that needs no key, and how Skillori runs it: quietly, writing the skill and
+/// nothing that matters besides. Each one is known by name, since only its own options say how
+/// to keep it from setting up anything else.
+public struct InstallerRecipe: Sendable, Equatable {
+    /// The npm package, without a version.
+    public let package: String
+    /// The name on the stamp it puts in the files it writes, when it stamps them.
+    public let stamp: String?
+    /// For a check, run with a folder of its own as home: it writes the skill there. A `~` is
+    /// the installer's own to expand, so it points into that folder.
+    public let checkArguments: [String]
+    /// The skill folder each place it can write is known by, under the reader's home, and the
+    /// option that names that place.
+    let places: [(folder: String, option: String)]
+    /// Options that put the skill in the places, given as one list.
+    let placeOption: String
+    /// The option for a folder of the reader's own; the installer writes `<folder>/<skill>`.
+    let folderOption: String?
+    /// What every update passes; `{scratch}` is a file of Skillori's own for what the installer
+    /// would otherwise set up in an app.
+    let updateArguments: [String]
+
+    public static func == (lhs: InstallerRecipe, rhs: InstallerRecipe) -> Bool { lhs.package == rhs.package }
+
+    /// ls.graphics' setup: it adds its MCP server to the apps it finds and stamps the skill it
+    /// writes. Given an app config of Skillori's own and no helper, it writes only the skill.
+    public static let lsGraphics = InstallerRecipe(
+        package: "@ls.graphics/connect",
+        stamp: "ls-graphics-connect",
+        checkArguments: ["--yes", "--no-helper", "--no-telemetry", "--client", "other", "--config", "~/skillori-mcp.json",
+                         "--shape", "mcpServers:url", "--skill", "universal"],
+        places: [(".claude/skills", "claude"), (".agents/skills", "universal"), (".hermes/skills", "hermes")],
+        placeOption: "--skill",
+        folderOption: "--skill-dir",
+        updateArguments: ["--yes", "--no-helper", "--no-telemetry", "--client", "other", "--config", "{scratch}",
+                          "--shape", "mcpServers:url"])
+
+    public static let known: [InstallerRecipe] = [lsGraphics]
+
+    public static func recipe(for package: String) -> InstallerRecipe? {
+        known.first { $0.package == package.lowercased() }
+    }
+
+    /// The installer that stamps its files with this name.
+    public static func recipe(forStamp tool: String) -> InstallerRecipe? {
+        known.first { $0.stamp == tool }
+    }
+
+    /// What an update passes to put the skill in these folders and no others. Nil when a folder
+    /// is one the installer can't be told to write: it would leave that copy behind.
+    public func updateArguments(for folders: [String], skill: String, home: String, scratch: String) -> [String]? {
+        let home = home.hasSuffix("/") ? String(home.dropLast()) : home
+        var named: [String] = []
+        var own: [String] = []
+        for folder in folders {
+            let parent = (folder as NSString).deletingLastPathComponent
+            guard (folder as NSString).lastPathComponent == skill else { return nil }
+            if let place = places.first(where: { home + "/" + $0.folder == parent }) {
+                if !named.contains(place.option) { named.append(place.option) }
+            } else if folderOption != nil, !own.contains(parent) {
+                own.append(parent)
+            } else if !own.contains(parent) {
+                return nil
+            }
+        }
+        // With no place named the installer picks its own, and "none" would turn the folder off
+        // too: a folder of the reader's own goes only beside a named place.
+        guard !named.isEmpty, own.count <= 1 else { return nil }
+        var arguments = updateArguments.map { $0 == "{scratch}" ? scratch : $0 }
+        arguments += [placeOption, named.joined(separator: ",")]
+        if let folder = own.first, let option = folderOption { arguments += [option, folder] }
+        return arguments
     }
 }

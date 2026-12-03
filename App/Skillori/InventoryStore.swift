@@ -121,6 +121,16 @@ final class InventoryStore {
         packageInstaller(of: installation).map { keyedPackages.contains($0.package) } ?? false
     }
 
+    /// Whether this skill's installer is one that needs no key, which Skillori runs as it is.
+    func isKeyless(_ installation: Installation) -> Bool {
+        packageInstaller(of: installation).map { InstallerRecipe.recipe(for: $0.package) != nil } ?? false
+    }
+
+    /// Whether Skillori can run this installer to check: with the reader's kept key, or as one that needs none.
+    func canRun(_ package: String) -> Bool {
+        keyedPackages.contains(package) || InstallerRecipe.recipe(for: package) != nil
+    }
+
     /// Keeps the reader's arguments for this skill's installer in the Keychain and checks it now.
     @discardableResult
     func keepKey(_ arguments: [String], for installation: Installation) -> Bool {
@@ -150,15 +160,15 @@ final class InventoryStore {
     private func installerReadings(for installations: [Installation]) async -> [String: UpstreamReading] {
         var byPackage: [String: [Installation]] = [:]
         for installation in installations {
-            guard let installer = packageInstaller(of: installation), keyedPackages.contains(installer.package) else { continue }
+            guard let installer = packageInstaller(of: installation), canRun(installer.package) else { continue }
             byPackage[installer.package, default: []].append(installation)
         }
         var found: [String: UpstreamReading] = [:]
         for (package, members) in byPackage.sorted(by: { $0.key < $1.key }) {
-            guard let arguments = InstallerKeys.arguments(for: package) else {
-                keyedPackages.remove(package)
-                continue
-            }
+            // The reader's key when they keep one; an installer that needs none runs on its own options.
+            let kept = keyedPackages.contains(package) ? InstallerKeys.arguments(for: package) : nil
+            if keyedPackages.contains(package), kept == nil { keyedPackages.remove(package) }
+            guard let arguments = kept ?? InstallerRecipe.recipe(for: package)?.checkArguments else { continue }
             let result = await InstallerTrial.run(PackageInstaller(package: package), arguments: arguments)
             let now = Date()
             switch result {
@@ -491,7 +501,7 @@ final class InventoryStore {
         case .unknown, .skillsLock where link(for: installation) != nil:
             guard let link = link(for: installation) else { return .noSource }
             // An installer run with the reader's own key: checked only when the reader keeps their key here.
-            if case .package(let installer) = link.source, !keyedPackages.contains(installer.package) {
+            if case .package(let installer) = link.source, !canRun(installer.package) {
                 return .byInstaller(source: installer.name)
             }
             // Linked by the reader: there is no installer baseline, so "differs" is all that can be said.
@@ -764,6 +774,21 @@ final class InventoryStore {
         var shown: String? = nil
     }
 
+    /// What an installer that needs no key is told for an update: every place a skill linked to it
+    /// lives, so all its copies move together, and a file of Skillori's own for the app settings
+    /// it would otherwise write. Nil when a copy sits where the installer can't be told to write.
+    private func keylessUpdateArguments(for installer: PackageInstaller) -> [String]? {
+        guard let recipe = InstallerRecipe.recipe(for: installer.package) else { return nil }
+        let linked = own.filter { packageInstaller(of: $0)?.package == installer.package }
+        guard let first = linked.first else { return nil }
+        let folders = linked.flatMap { copy in [copy.canonicalPath] + copy.bindings.filter { !$0.viaSymlink }.map(\.discoveredPath) }
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("skillori-installer-" + UUID().uuidString, isDirectory: true)
+            .appendingPathComponent("mcp.json").path
+        return recipe.updateArguments(for: Array(Set(folders)).sorted(), skill: URL(fileURLWithPath: first.canonicalPath).lastPathComponent,
+                                      home: Self.home.path, scratch: scratch)
+    }
+
     /// `update` for the skills the installer recorded, then one `add` per source for linked ones.
     /// `withKeys` reads the reader's kept keys into installer steps, for running; without, the
     /// steps only say which installer runs, for showing.
@@ -772,14 +797,19 @@ final class InventoryStore {
         // Installers run with the reader's key: run once each, as the reader would in Terminal.
         var packages: [PackageInstaller] = []
         for installation in installations {
-            if let installer = packageInstaller(of: installation), keyedPackages.contains(installer.package),
+            if let installer = packageInstaller(of: installation), canRun(installer.package),
                !packages.contains(where: { $0.package == installer.package }) { packages.append(installer) }
         }
         for installer in packages {
-            let arguments = withKeys ? InstallerKeys.arguments(for: installer.package) : []
-            guard let arguments else { continue }
-            steps.append(UpdateStep(arguments: ["--yes", installer.package + "@latest"] + arguments, adoptions: [],
-                                    shown: installer.command + " + your key"))
+            if keyedPackages.contains(installer.package) {
+                let arguments = withKeys ? InstallerKeys.arguments(for: installer.package) : []
+                guard let arguments else { continue }
+                steps.append(UpdateStep(arguments: ["--yes", installer.package + "@latest"] + arguments, adoptions: [],
+                                        shown: installer.command + " + your key"))
+            } else if let arguments = keylessUpdateArguments(for: installer) {
+                steps.append(UpdateStep(arguments: ["--yes", installer.package + "@latest"] + arguments, adoptions: [],
+                                        shown: installer.command))
+            }
         }
         // A recorded skill linked to a new home is moved there with `add`, not updated from the old one.
         let recorded = installations.filter { if case .skillsLock = $0.provenance { link(for: $0) == nil } else { false } }.map(\.directoryName)
@@ -1341,9 +1371,10 @@ final class InventoryStore {
         await NpmRegistry().info(for: installer.package)
     }
 
-    /// Remembers that this skill comes from an installer run with the reader's own key. There is
-    /// nothing to compare, so it is never asked; its page says how to get a new version.
-    func link(_ installation: Installation, toPackage info: PackageInfo) {
+    /// Remembers that this skill comes from an installer on npm. One run with the reader's own key
+    /// is asked only once they keep their key here; one that needs no key is asked at once,
+    /// unless `checking` is off because the caller asks for several copies together.
+    func link(_ installation: Installation, toPackage info: PackageInfo, checking: Bool = true) {
         guard canLink(installation) else { return }
         let key = Self.linkKey(for: installation)
         let path = installation.canonicalPath
@@ -1355,6 +1386,10 @@ final class InventoryStore {
         save()
         if InstallerKeys.has(info.package) { keyedPackages.insert(info.package) }
         noteLinked([installation], to: info.package)
+        // One that needs no key can be asked at once.
+        if checking, InstallerRecipe.recipe(for: info.package) != nil {
+            Task { [weak self] in await self?.checkSources(force: true, only: [key]) }
+        }
         // The files' hash, for the type plate: read off the main thread, kept once it is there.
         Task { [weak self] in
             let hash = await Task.detached(priority: .utility) {
@@ -1451,7 +1486,8 @@ final class InventoryStore {
                 pages.append(url)
             }
         }
-        var leads: [PageLead] = []
+        // What the skill's own file shows comes first: it needs no request.
+        var leads = skillText(of: group).map { SourcePage.skillLeads(in: $0).leads } ?? []
         for page in pages.prefix(3) {
             if case .success(let found) = await PageReader().leads(at: page) {
                 leads += found.filter { lead in !leads.contains { $0.id == lead.id } }
@@ -1460,8 +1496,19 @@ final class InventoryStore {
         return leads
     }
 
+    /// The skill file's text, as its source would have it.
+    private func skillText(of group: UnlinkedGroup) -> String? {
+        (group.local?.unstamped?.skillFile ?? group.local?.skillFile).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    /// The installer that wrote these files, when they carry the stamp of one Skillori knows.
+    /// The stamp's hash is the rest of each file, so it proves which installer wrote them.
+    func stampedInstaller(of group: UnlinkedGroup) -> String? {
+        group.local?.stampTool.flatMap(InstallerRecipe.recipe(forStamp:))?.package
+    }
+
     /// The sites a group's skills are known to have come from: a source they were linked to
-    /// before, and the page that source pointed to.
+    /// before, the page that source pointed to, and the sites the skill's own file links to.
     func knownSites(of group: UnlinkedGroup) -> [String] {
         var sites: [String] = []
         for installation in group.installations {
@@ -1471,6 +1518,9 @@ final class InventoryStore {
                 let site = NpmRegistry.siteHost(host)
                 if !sites.contains(site) { sites.append(site) }
             }
+        }
+        for site in skillText(of: group).map({ SourcePage.skillLeads(in: $0).sites }) ?? [] where !sites.contains(site) {
+            sites.append(site)
         }
         return sites
     }
@@ -1483,7 +1533,9 @@ final class InventoryStore {
         let unlinked = group.installations.compactMap { pastSource(of: $0)?.package }.map { PackageInstaller(package: $0) }
         let named = pages.compactMap { lead -> PackageInstaller? in if case .package(let installer) = lead.source { installer } else { nil } }
         let kept = keptKeys(for: group).map { PackageInstaller(package: $0) }
-        for installer in unlinked + kept + named where !found.contains(where: { $0.package == installer.package }) {
+        // The installer whose stamp the files carry wrote them: it comes first.
+        let stamped = stampedInstaller(of: group).map { [PackageInstaller(package: $0)] } ?? []
+        for installer in stamped + unlinked + kept + named where !found.contains(where: { $0.package == installer.package }) {
             if case .success(let info) = await NpmRegistry().info(for: installer.package) { found.append(info) }
         }
         for site in knownSites(of: group) {
@@ -1513,7 +1565,12 @@ final class InventoryStore {
 
     /// Links every copy in the group to an installer run with the reader's own key.
     func link(_ group: UnlinkedGroup, toPackage info: PackageInfo) {
-        for installation in group.installations { link(installation, toPackage: info) }
+        for installation in group.installations { link(installation, toPackage: info, checking: false) }
+        // One run of the installer answers for every copy.
+        if InstallerRecipe.recipe(for: info.package) != nil {
+            let keys = Set(group.installations.map(Self.linkKey))
+            Task { [weak self] in await self?.checkSources(force: true, only: keys) }
+        }
     }
 
     /// Links every copy in the group to the proposed folder, with how it was found.

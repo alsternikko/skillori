@@ -183,11 +183,15 @@ extension SourceProposal {
             text = (date.map { "You have the version from \($0.formatted(date: .abbreviated, time: .omitted))." }
                 ?? "You have an earlier version.") + " The source has a newer one."
             missing = count
+        case .otherFilesSame(let matching, let count):
+            text = "Every other file is the source’s (\(matching)), but SKILL.md is none it has had. It may be edited here, or come from somewhere ahead of the source."
+            missing = count
         case .sameName:
             text = "Only the name matches. Choose it only if you know it is the right one."
             missing = 0
         }
         if rewritten { text += " Codex’s import changed “Claude” to “Codex” in it." }
+        if let unstamped { text += " Compared without the stamp \(unstamped) adds to the files." }
         if missing > 0 { text += missing == 1 ? " One file from the source is missing here." : " \(missing) files from the source are missing here." }
         if folderGone { text += " The source has since removed this folder." }
         return text
@@ -198,6 +202,7 @@ extension SourceProposal {
         case .identical: ("Same content", .neutral, "●")
         case .sameSkillFile: ("Same skill file", .neutral, "●")
         case .olderVersion: ("Newer at source", .new, "◐")
+        case .otherFilesSame: ("Same other files", .outline, "◐")
         case .sameName: ("Same name", .outline, nil)
         }
     }

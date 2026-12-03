@@ -99,6 +99,9 @@ public enum SourceEvidence: Sendable, Equatable {
     case sameSkillFile(missing: Int)
     /// The skill file is one the source had earlier.
     case olderVersion(date: Date?, commit: String, missing: Int)
+    /// Every file but the skill file is the source's, and the skill file is none it has had: it
+    /// may be edited here, or come from somewhere that is ahead of the source.
+    case otherFilesSame(matching: Int, missing: Int)
     /// Only the folder name is the same.
     case sameName
 
@@ -108,12 +111,18 @@ public enum SourceEvidence: Sendable, Equatable {
         case .identical: 0
         case .sameSkillFile: 1
         case .olderVersion: 2
-        case .sameName: 3
+        case .otherFilesSame: 3
+        case .sameName: 4
         }
     }
 
     /// The evidence proves where the skill came from, rather than suggesting it.
-    public var isConfirmed: Bool { self != .sameName }
+    public var isConfirmed: Bool {
+        switch self {
+        case .identical, .sameSkillFile, .olderVersion: true
+        case .otherFilesSame, .sameName: false
+        }
+    }
 }
 
 /// A source for one skill, with what speaks for it.
@@ -123,6 +132,8 @@ public struct SourceProposal: Sendable, Equatable, Identifiable {
     public let evidence: SourceEvidence
     /// Matched only after undoing Codex's import rewriting "Claude" as "Codex".
     public let rewritten: Bool
+    /// Matched only after taking off the stamps this installer adds: `ls-graphics-connect`.
+    public let unstamped: String?
     /// The folder is no longer in the source; the match is with its history.
     public let folderGone: Bool
     /// Where the candidate came from: a registry, "your sources", or a known collection.
@@ -132,11 +143,12 @@ public struct SourceProposal: Sendable, Equatable, Identifiable {
     public var id: String { source.name + "#" + subpath }
 
     public init(source: UpstreamSource, subpath: String, evidence: SourceEvidence, rewritten: Bool = false,
-                folderGone: Bool = false, via: String, upstreamHash: String?) {
+                unstamped: String? = nil, folderGone: Bool = false, via: String, upstreamHash: String?) {
         self.source = source
         self.subpath = subpath
         self.evidence = evidence
         self.rewritten = rewritten
+        self.unstamped = unstamped
         self.folderGone = folderGone
         self.via = via
         self.upstreamHash = upstreamHash
@@ -149,27 +161,72 @@ public struct LocalSkill: Sendable {
     public let treeID: String
     public let entries: [GitTreeHash.Entry]
     public let skillFile: Data?
+    /// The skill as its source has it, when an installer stamped its files: the stamps taken off.
+    public let unstamped: Unstamped?
 
-    public init(name: String, treeID: String, entries: [GitTreeHash.Entry], skillFile: Data?) {
+    /// The files without an installer's stamps (see `InstallerStamp`).
+    public struct Unstamped: Sendable, Equatable {
+        /// The installer the stamps name: `ls-graphics-connect`.
+        public let tool: String
+        public let treeID: String
+        public let entries: [GitTreeHash.Entry]
+        public let skillFile: Data?
+
+        public init(tool: String, treeID: String, entries: [GitTreeHash.Entry], skillFile: Data?) {
+            self.tool = tool
+            self.treeID = treeID
+            self.entries = entries
+            self.skillFile = skillFile
+        }
+    }
+
+    public init(name: String, treeID: String, entries: [GitTreeHash.Entry], skillFile: Data?, unstamped: Unstamped? = nil) {
         self.name = name
         self.treeID = treeID
         self.entries = entries
         self.skillFile = skillFile
+        self.unstamped = unstamped
     }
 
     public init(name: String, folder: URL) throws {
         let hashed = try GitTreeHash.hashDirectory(at: folder)
-        self.init(name: name, treeID: hashed.treeID, entries: hashed.entries,
-                  skillFile: FileManager.default.contents(atPath: folder.appendingPathComponent("SKILL.md").path))
+        let skillFile = FileManager.default.contents(atPath: folder.appendingPathComponent("SKILL.md").path)
+        self.init(name: name, treeID: hashed.treeID, entries: hashed.entries, skillFile: skillFile,
+                  unstamped: Self.unstamped(hashed.entries, in: folder, skillFile: skillFile))
     }
 
-    /// Blob ids the skill file may have had in its source: as it is, and with Codex's rewrite undone.
-    var skillFileIDs: [(id: String, rewritten: Bool)] {
-        guard let skillFile else { return [] }
-        var ids = [(id: GitTreeHash.objectID(type: "blob", body: skillFile).hex, rewritten: false)]
-        if let text = String(data: skillFile, encoding: .utf8), text.contains("Codex") {
-            let undone = Data(text.replacingOccurrences(of: "Codex", with: "Claude").utf8)
-            ids.append((id: GitTreeHash.objectID(type: "blob", body: undone).hex, rewritten: true))
+    /// The installer whose stamps the files carry, if they carry any.
+    public var stampTool: String? { unstamped?.tool }
+
+    /// The files with the stamps of one installer taken off. Nil when no file has one, or the
+    /// files name more than one installer, which no installer would write.
+    static func unstamped(_ entries: [GitTreeHash.Entry], in folder: URL, skillFile: Data?) -> Unstamped? {
+        var tools: Set<String> = []
+        var bodies: [String: Data] = [:]
+        let changed = entries.map { entry -> GitTreeHash.Entry in
+            guard entry.kind == .file || entry.kind == .executable, entry.size <= InstallerStamp.maxBytes,
+                  let data = FileManager.default.contents(atPath: folder.appendingPathComponent(entry.path).path),
+                  let stamp = InstallerStamp(data) else { return entry }
+            tools.insert(stamp.tool)
+            bodies[entry.path] = stamp.body
+            return GitTreeHash.Entry(path: entry.path, kind: entry.kind, size: stamp.body.count,
+                                     objectID: GitTreeHash.objectID(type: "blob", body: stamp.body).hex)
+        }
+        guard tools.count == 1, let tool = tools.first, let tree = GitTreeHash.treeID(ofFiles: changed) else { return nil }
+        return Unstamped(tool: tool, treeID: tree, entries: changed, skillFile: bodies["SKILL.md"] ?? skillFile)
+    }
+
+    /// Blob ids the skill file may have had in its source: as it is, with Codex's rewrite undone,
+    /// and without an installer's stamp.
+    var skillFileIDs: [(id: String, rewritten: Bool, unstamped: Bool)] {
+        var ids: [(id: String, rewritten: Bool, unstamped: Bool)] = []
+        for (file, unstamped) in [(skillFile, false), (unstamped?.skillFile, true)] {
+            guard let file, !(unstamped && file == skillFile) else { continue }
+            ids.append((GitTreeHash.objectID(type: "blob", body: file).hex, false, unstamped))
+            if let text = String(data: file, encoding: .utf8), text.contains("Codex") {
+                let undone = Data(text.replacingOccurrences(of: "Codex", with: "Claude").utf8)
+                ids.append((GitTreeHash.objectID(type: "blob", body: undone).hex, true, unstamped))
+            }
         }
         return ids
     }
@@ -314,17 +371,26 @@ public struct SourceFinder: Sendable {
         let upstreamFiles = tree.files.filter { $0.key.hasPrefix(prefix) }
         let localPaths = Set(skill.entries.filter { $0.kind != .directory }.map(\.path))
         let missing = upstreamFiles.keys.filter { !localPaths.contains(String($0.dropFirst(prefix.count))) }.count
+        let tool = skill.unstamped?.tool
 
-        func proposal(_ evidence: SourceEvidence, rewritten: Bool = false) -> SourceProposal {
+        func proposal(_ evidence: SourceEvidence, rewritten: Bool = false, unstamped: Bool = false) -> SourceProposal {
             SourceProposal(source: source, subpath: subpath, evidence: evidence, rewritten: rewritten,
-                           folderGone: folderHash == nil, via: via, upstreamHash: folderHash)
+                           unstamped: unstamped ? tool : nil, folderGone: folderHash == nil, via: via, upstreamHash: folderHash)
         }
 
         if folderHash == skill.treeID { return .success(proposal(.identical)) }
+        if let unstamped = skill.unstamped, folderHash == unstamped.treeID { return .success(proposal(.identical, unstamped: true)) }
         let ids = skill.skillFileIDs
         if let current = upstreamFiles[prefix + "SKILL.md"]?.id, let match = ids.first(where: { $0.id == current }) {
-            return .success(proposal(.sameSkillFile(missing: missing), rewritten: match.rewritten))
+            return .success(proposal(.sameSkillFile(missing: missing), rewritten: match.rewritten, unstamped: match.unstamped))
         }
+        // Every other file the same, as the source has it now: worth saying, not proof. Two at
+        // least, since a lone file such as a licence is the same in many places.
+        let others = (skill.unstamped?.entries ?? skill.entries).filter { $0.kind != .directory && $0.path != "SKILL.md" }
+        let othersSame = folderHash != nil && others.count >= 2
+            && others.allSatisfy { upstreamFiles[prefix + $0.path]?.id == $0.objectID }
+        let othersUnstamped = othersSame && tool != nil
+            && !skill.entries.filter { $0.kind != .directory && $0.path != "SKILL.md" }.allSatisfy { upstreamFiles[prefix + $0.path]?.id == $0.objectID }
         let sameName = folderHash != nil && Self.nameVariants(skill.name).contains((subpath as NSString).lastPathComponent.lowercased())
         if !ids.isEmpty {
             switch await history(source, prefix + "SKILL.md") {
@@ -333,17 +399,20 @@ public struct SourceFinder: Sendable {
                     guard let data = await fetchFile(source, version.sha, prefix + "SKILL.md") else { continue }
                     let id = GitTreeHash.objectID(type: "blob", body: data).hex
                     if let match = ids.first(where: { $0.id == id }) {
-                        return .success(proposal(.olderVersion(date: version.date, commit: version.sha, missing: missing), rewritten: match.rewritten))
+                        return .success(proposal(.olderVersion(date: version.date, commit: version.sha, missing: missing),
+                                                 rewritten: match.rewritten, unstamped: match.unstamped))
                     }
                 }
             case .failure(let reason) where reason == .rateLimited || reason == .offline:
                 // The history could not be read, so "only the name" may be selling it short.
-                if !sameName { return .failure(reason) }
-                return .success(proposal(.sameName))
+                if !sameName && !othersSame { return .failure(reason) }
+                return .success(othersSame ? proposal(.otherFilesSame(matching: others.count, missing: missing), unstamped: othersUnstamped)
+                                : proposal(.sameName))
             case .failure:
                 break
             }
         }
+        if othersSame { return .success(proposal(.otherFilesSame(matching: others.count, missing: missing), unstamped: othersUnstamped)) }
         return .success(sameName ? proposal(.sameName) : nil)
     }
 

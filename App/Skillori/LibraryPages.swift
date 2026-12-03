@@ -200,6 +200,13 @@ struct SkillPage: View {
         default: break
         }
         if case .package(let installer) = source {
+            if store.isKeyless(installation) {
+                let text = switch status {
+                case .upToDate: "From \(installer.name). Skillori checks it by running the installer into a folder of its own; this copy is what it writes now."
+                default: "From \(installer.name). Skillori checks it by running the installer into a folder of its own. It needs no key."
+                }
+                return Advice(tone: .new, title: "Linked to \(installer.package)", text: text)
+            }
             if store.hasKey(for: installation) {
                 return Advice(tone: .new, title: "Linked to \(installer.package)",
                               text: "From \(installer.name). Skillori checks it with your key, which stays in your Keychain.")
@@ -493,8 +500,11 @@ struct SkillPage: View {
                 }
                 if case .package(let installer) = source {
                     // The reader's own command is on the author's site; this names which installer it is.
-                    let keyed = store.hasKey(for: installation)
-                    FactRow { Text(installer.command).font(TypeRole.mono(11.5)) } value: { Text(keyed ? "key in Keychain" : "+ your key") }
+                    let keyless = store.isKeyless(installation)
+                    let keyed = keyless || store.hasKey(for: installation)
+                    FactRow { Text(installer.command).font(TypeRole.mono(11.5)) } value: {
+                        Text(keyless ? "no key needed" : keyed ? "key in Keychain" : "+ your key")
+                    }
                     if let problem = store.installerProblems[installer.package], keyed {
                         Text("The installer said: “\(problem)”").font(TypeRole.sans(12)).foregroundStyle(Palette.ink2).padding(.top, 8)
                     } else if !keyed {
@@ -518,7 +528,7 @@ struct SkillPage: View {
                     Text("Linked in place of \(recorded). Unlink to go back to it.")
                         .font(TypeRole.sans(12)).foregroundStyle(Palette.ink2).padding(.top, 8)
                 }
-                if case .package = source {
+                if case .package = source, !store.isKeyless(installation) {
                     // The key is the reader's: added for checks, removed in one press.
                     if store.hasKey(for: installation) {
                         Button("Remove key") { store.removeKey(for: installation) }
