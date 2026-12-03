@@ -88,7 +88,8 @@ struct LinkSourceSheet: View {
                         dismiss()
                         AfterSheet.run { store.link(installation, to: candidate, in: search) }
                     } else if case .package(let info) = phase {
-                        let arguments = keepKey ? PackageInstaller.arguments(in: text) : nil
+                        // An installer that needs no key runs on its own options: a pasted line is never kept as one.
+                        let arguments = keepKey && InstallerRecipe.recipe(for: info.package) == nil ? PackageInstaller.arguments(in: text) : nil
                         dismiss()
                         AfterSheet.run {
                             store.link(installation, toPackage: info)

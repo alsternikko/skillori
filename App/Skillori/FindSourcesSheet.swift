@@ -355,11 +355,13 @@ struct FindSourcesSheet: View {
     private func installerSentence(_ info: PackageInfo, in group: InventoryStore.UnlinkedGroup, stamped: Bool) -> String {
         let site = info.installer.name
         let keyless = InstallerRecipe.recipe(for: info.package) != nil
+        let cameFrom = store.speaksFor(info.package, group)
         var text = stamped
-            ? "Every file of \(group.name) carries this installer’s stamp, so it wrote them."
-            : "\(group.name) came from \(site), and this is \(site)’s installer."
+            ? "The files of \(group.name) carry this installer’s stamp, so it wrote them."
+            : cameFrom ? "\(group.name) came from \(site), and this is \(site)’s installer."
+            : "\(group.name) points to \(site), and this is \(site)’s installer."
         text += keyless
-            ? " It needs no key: Skillori checks for new versions by running it into a folder of its own, and Update has it put them in place."
+            ? " It needs no key: Skillori checks for new versions by running it into a folder of its own, and Update has it bring them where your copies are. It leaves alone any file you’ve edited."
             : " It fetches the skills with your own key, so Skillori can’t see new versions. You run it again to update."
         return text + " Found via npm."
     }
@@ -381,7 +383,11 @@ struct FindSourcesSheet: View {
             case .success(let found):
                 installers[group.id] = found
                 // The site's only installer, with nothing else found: the site it came from speaks for it.
-                if search.proposals.isEmpty, found.count == 1 { chosen[group.id] = Self.choiceID(found[0]) }
+                // So does an installer it was linked to before or the reader kept a key for; a site
+                // its SKILL.md merely links to is no such word.
+                if search.proposals.isEmpty, found.count == 1, store.speaksFor(found[0].package, group) {
+                    chosen[group.id] = Self.choiceID(found[0])
+                }
             case .failure(let reason) where reason != .cancelled && search.problem == nil
                 && !search.proposals.contains(where: { $0.evidence.isConfirmed }):
                 search = SourceFinder.Search(proposals: search.proposals, problem: reason == .failed ? .failed : .offline)

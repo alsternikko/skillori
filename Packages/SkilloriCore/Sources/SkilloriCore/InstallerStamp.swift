@@ -28,7 +28,9 @@ public struct InstallerStamp: Sendable, Equatable {
               let whole = Range(match.range, in: text),
               let tool = Range(match.range(at: 1), in: text),
               let hash = Range(match.range(at: 2), in: text) else { return nil }
-        let body = Data(text[..<whole.lowerBound].utf8)
+        // Cut the file's own bytes: the text has lost a byte order mark the hash includes.
+        let mark = data.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
+        let body = Data(data.prefix(mark + text[..<whole.lowerBound].utf8.count))
         guard Data(SHA256.hash(data: body)).hex == text[hash] else { return nil }
         self.tool = String(text[tool])
         self.body = body

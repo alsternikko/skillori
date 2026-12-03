@@ -285,6 +285,8 @@ public struct InstallerRecipe: Sendable, Equatable {
     public let package: String
     /// The name on the stamp it puts in the files it writes, when it stamps them.
     public let stamp: String?
+    /// The folder name it always writes the skill under. An update is only for copies by that name.
+    public let skill: String
     /// For a check, run with a folder of its own as home: it writes the skill there. A `~` is
     /// the installer's own to expand, so it points into that folder.
     public let checkArguments: [String]
@@ -306,6 +308,7 @@ public struct InstallerRecipe: Sendable, Equatable {
     public static let lsGraphics = InstallerRecipe(
         package: "@ls.graphics/connect",
         stamp: "ls-graphics-connect",
+        skill: "ls-graphics",
         checkArguments: ["--yes", "--no-helper", "--no-telemetry", "--client", "other", "--config", "~/skillori-mcp.json",
                          "--shape", "mcpServers:url", "--skill", "universal"],
         places: [(".claude/skills", "claude"), (".agents/skills", "universal"), (".hermes/skills", "hermes")],
@@ -328,6 +331,8 @@ public struct InstallerRecipe: Sendable, Equatable {
     /// What an update passes to put the skill in these folders and no others. Nil when a folder
     /// is one the installer can't be told to write: it would leave that copy behind.
     public func updateArguments(for folders: [String], skill: String, home: String, scratch: String) -> [String]? {
+        // It writes under its own name whatever the copy is called: another name would get a new copy.
+        guard skill == self.skill else { return nil }
         let home = home.hasSuffix("/") ? String(home.dropLast()) : home
         var named: [String] = []
         var own: [String] = []

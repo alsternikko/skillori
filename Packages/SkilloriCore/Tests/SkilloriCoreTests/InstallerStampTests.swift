@@ -31,6 +31,13 @@ import Testing
         #expect(InstallerStamp(Data(String(Self.stamped(text).dropLast()).utf8))?.body == Data(text.utf8))
     }
 
+    @Test func aFileWithAByteOrderMarkKeepsItInItsBody() throws {
+        let text = "\u{FEFF}# Mockups with a mark\n"
+        let stamp = try #require(InstallerStamp(Data(Self.stamped(text).utf8)))
+        #expect(stamp.body == Data(text.utf8))
+        #expect(stamp.body.starts(with: [0xEF, 0xBB, 0xBF]))
+    }
+
     @Test func aLineThatOnlyLooksLikeAStampIsNone() {
         let text = "# Notes\n"
         let wrong = text + "\n<!-- some-tool:\(String(repeating: "a", count: 64)) -->\n"
@@ -181,5 +188,7 @@ import Testing
         // A folder under another name, or only a folder of the reader's own: the installer can't be kept to them.
         #expect(recipe.updateArguments(for: ["/Users/me/.agents/skills/mockups"], skill: "ls-graphics", home: "/Users/me", scratch: "/tmp/x") == nil)
         #expect(recipe.updateArguments(for: ["/Users/me/Work/skills/ls-graphics"], skill: "ls-graphics", home: "/Users/me", scratch: "/tmp/x") == nil)
+        // A copy under another name: the installer would write a new ls-graphics beside it.
+        #expect(recipe.updateArguments(for: ["/Users/me/.agents/skills/mockups"], skill: "mockups", home: "/Users/me", scratch: "/tmp/x") == nil)
     }
 }

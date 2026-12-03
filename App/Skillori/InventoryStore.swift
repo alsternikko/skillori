@@ -118,7 +118,14 @@ final class InventoryStore {
     }
 
     func hasKey(for installation: Installation) -> Bool {
-        packageInstaller(of: installation).map { keyedPackages.contains($0.package) } ?? false
+        packageInstaller(of: installation).map { isKeyed($0.package) } ?? false
+    }
+
+    /// Whether this installer runs with the reader's kept arguments. One that needs no key never
+    /// does, even if arguments were kept for it before: it runs on its recipe, which keeps it to
+    /// a folder of its own and to the places the skill already lives.
+    private func isKeyed(_ package: String) -> Bool {
+        keyedPackages.contains(package) && InstallerRecipe.recipe(for: package) == nil
     }
 
     /// Whether this skill's installer is one that needs no key, which Skillori runs as it is.
@@ -134,7 +141,8 @@ final class InventoryStore {
     /// Keeps the reader's arguments for this skill's installer in the Keychain and checks it now.
     @discardableResult
     func keepKey(_ arguments: [String], for installation: Installation) -> Bool {
-        guard let installer = packageInstaller(of: installation), InstallerKeys.save(arguments, for: installer.package) else { return false }
+        guard let installer = packageInstaller(of: installation), InstallerRecipe.recipe(for: installer.package) == nil,
+              InstallerKeys.save(arguments, for: installer.package) else { return false }
         keyedPackages.insert(installer.package)
         installerProblems[installer.package] = nil
         Task { await checkSources(force: true, only: Set(keysLinked(to: installer.package))) }
@@ -165,10 +173,10 @@ final class InventoryStore {
         }
         var found: [String: UpstreamReading] = [:]
         for (package, members) in byPackage.sorted(by: { $0.key < $1.key }) {
-            // The reader's key when they keep one; an installer that needs none runs on its own options.
-            let kept = keyedPackages.contains(package) ? InstallerKeys.arguments(for: package) : nil
-            if keyedPackages.contains(package), kept == nil { keyedPackages.remove(package) }
-            guard let arguments = kept ?? InstallerRecipe.recipe(for: package)?.checkArguments else { continue }
+            // An installer that needs none runs on its own options; another on the reader's key.
+            let kept = isKeyed(package) ? InstallerKeys.arguments(for: package) : nil
+            if isKeyed(package), kept == nil { keyedPackages.remove(package) }
+            guard let arguments = InstallerRecipe.recipe(for: package)?.checkArguments ?? kept else { continue }
             let result = await InstallerTrial.run(PackageInstaller(package: package), arguments: arguments)
             let now = Date()
             switch result {
@@ -515,7 +523,13 @@ final class InventoryStore {
             // anywhere else, or in a folder it doesn't write, all Skillori can say is that it differs.
             // An installer run with the reader's key brings the new version itself.
             case .updateAvailable(let upstream):
-                if case .package = link.source { return .updateAvailable(upstream: upstream) }
+                if case .package(let installer) = link.source {
+                    // One that needs no key can only be told the places the skill already lives in;
+                    // a copy anywhere else, and Update has nothing it can run.
+                    if !isKeyed(installer.package), InstallerRecipe.recipe(for: installer.package) != nil,
+                       keylessUpdateArguments(for: installer) == nil { return .differs(upstream: upstream) }
+                    return .updateAvailable(upstream: upstream)
+                }
                 return adoption(for: installation) == nil ? .differs(upstream: upstream) : .updateAvailable(upstream: upstream)
             case .upToDate: return .upToDate
             case .cannotCheck(let reason): return .cantCheck(reason)
@@ -801,7 +815,7 @@ final class InventoryStore {
                !packages.contains(where: { $0.package == installer.package }) { packages.append(installer) }
         }
         for installer in packages {
-            if keyedPackages.contains(installer.package) {
+            if isKeyed(installer.package) {
                 let arguments = withKeys ? InstallerKeys.arguments(for: installer.package) : []
                 guard let arguments else { continue }
                 steps.append(UpdateStep(arguments: ["--yes", installer.package + "@latest"] + arguments, adoptions: [],
@@ -971,10 +985,11 @@ final class InventoryStore {
         #endif
 
         // A linked skill has no installer baseline; its own files, hashed now, stand in for one.
+        // Files an installer stamped are hashed without the stamps, as the source has them.
         let linked = tracked.filter { link(for: $0) != nil }
         let localHashes = await Task.detached(priority: .utility) {
             Dictionary(uniqueKeysWithValues: linked.map { installation in
-                (installation.id, try? GitTreeHash.hashDirectory(at: URL(fileURLWithPath: installation.canonicalPath)).treeID)
+                (installation.id, Self.sourceHash(of: installation))
             })
         }.value
         let questions = tracked.compactMap { installation -> UpstreamQuestion? in
@@ -1314,7 +1329,7 @@ final class InventoryStore {
         let isInstaller = if case .installer = source { true } else { false }
         let path = installation.canonicalPath
         async let local = Task.detached(priority: .utility) {
-            try? GitTreeHash.hashDirectory(at: URL(fileURLWithPath: path)).treeID
+            Self.sourceHash(atPath: path)
         }.value
         let answer: Result<SourceTree, UpstreamState.Reason>
         if case .installer(let script) = source {
@@ -1510,6 +1525,22 @@ final class InventoryStore {
     /// The sites a group's skills are known to have come from: a source they were linked to
     /// before, the page that source pointed to, and the sites the skill's own file links to.
     func knownSites(of group: UnlinkedGroup) -> [String] {
+        var sites = pastSites(of: group)
+        for site in skillText(of: group).map({ SourcePage.skillLeads(in: $0).sites }) ?? [] where !sites.contains(site) {
+            sites.append(site)
+        }
+        return sites
+    }
+
+    /// Whether something the reader did says this group came from this installer: a site it was
+    /// linked to before, the installer itself once, or a key kept for it.
+    func speaksFor(_ package: String, _ group: UnlinkedGroup) -> Bool {
+        !pastSites(of: group).isEmpty || keptKeys(for: group).contains(package)
+            || group.installations.contains { pastSource(of: $0)?.package == package }
+    }
+
+    /// The sites a group was linked to before: unlike a site its SKILL.md links to, one it came from.
+    func pastSites(of group: UnlinkedGroup) -> [String] {
         var sites: [String] = []
         for installation in group.installations {
             guard let past = pastSource(of: installation) else { continue }
@@ -1518,9 +1549,6 @@ final class InventoryStore {
                 let site = NpmRegistry.siteHost(host)
                 if !sites.contains(site) { sites.append(site) }
             }
-        }
-        for site in skillText(of: group).map({ SourcePage.skillLeads(in: $0).sites }) ?? [] where !sites.contains(site) {
-            sites.append(site)
         }
         return sites
     }
@@ -1538,12 +1566,15 @@ final class InventoryStore {
         for installer in stamped + unlinked + kept + named where !found.contains(where: { $0.package == installer.package }) {
             if case .success(let info) = await NpmRegistry().info(for: installer.package) { found.append(info) }
         }
+        // A site that doesn't answer loses only its own installers, not those already found.
+        var problem: UpstreamState.Reason?
         for site in knownSites(of: group) {
             switch await NpmRegistry().installers(from: site) {
             case .success(let list): found += list.filter { info in !found.contains { $0.package == info.package } }
-            case .failure(let reason): return .failure(reason)
+            case .failure(let reason): problem = problem ?? reason
             }
         }
+        if found.isEmpty, let problem { return .failure(problem) }
         return .success(found)
     }
 
@@ -1574,11 +1605,25 @@ final class InventoryStore {
     }
 
     /// Links every copy in the group to the proposed folder, with how it was found.
+    /// A skill's files as a source would have them: without an installer's stamps, if it has them.
+    nonisolated static func sourceHash(of local: LocalSkill?) -> String? {
+        local.map { $0.unstamped?.treeID ?? $0.treeID }
+    }
+
+    nonisolated static func sourceHash(of installation: Installation) -> String? {
+        sourceHash(atPath: installation.canonicalPath)
+    }
+
+    nonisolated static func sourceHash(atPath path: String) -> String? {
+        let folder = URL(fileURLWithPath: path)
+        return sourceHash(of: try? LocalSkill(name: folder.lastPathComponent, folder: folder))
+    }
+
     func link(_ group: UnlinkedGroup, to proposal: SourceProposal) {
         let now = Date()
         let state: UpstreamState = if proposal.folderGone {
             .cannotCheck(.folderGone)
-        } else if let upstream = proposal.upstreamHash, upstream != group.local?.treeID {
+        } else if let upstream = proposal.upstreamHash, upstream != Self.sourceHash(of: group.local) {
             .updateAvailable(upstreamHash: upstream)
         } else {
             .upToDate
@@ -1586,7 +1631,7 @@ final class InventoryStore {
         for installation in group.installations where canLink(installation) {
             let key = Self.linkKey(for: installation)
             links[key] = SourceLink(owner: proposal.source.owner, repository: proposal.source.repository, ref: nil,
-                                    subpath: proposal.subpath, linkedAt: now, localHash: group.local?.treeID,
+                                    subpath: proposal.subpath, linkedAt: now, localHash: Self.sourceHash(of: group.local),
                                     note: proposal.sentence)
             readings[key] = UpstreamReading(state: state, checkedAt: now)
             pastSources[key] = nil
