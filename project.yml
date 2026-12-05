@@ -18,8 +18,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.2.33"
-    CURRENT_PROJECT_VERSION: "38"
+    MARKETING_VERSION: "0.2.34"
+    CURRENT_PROJECT_VERSION: "39"
 targets:
   Skillori:
     type: application
