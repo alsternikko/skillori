@@ -55,9 +55,37 @@ import Testing
 
         let hashed = try GitTreeHash.hashDirectory(at: installed.root)
         #expect(hashed.treeID == (try referenceTreeHash(of: installed.root)))
-        #expect(hashed.lineEndingTreeID == (try referenceTreeHash(of: source.root)))
+        #expect(hashed.lineEndingTreeIDs.first == (try referenceTreeHash(of: source.root)))
         #expect(hashed.matches(try referenceTreeHash(of: source.root)))
-        #expect(try GitTreeHash.hashDirectory(at: source.root).lineEndingTreeID == nil)
+        #expect(try GitTreeHash.hashDirectory(at: source.root).lineEndingTreeIDs.isEmpty)
+    }
+
+    @Test func aSourceWithBothKindsOfLineEndingsMatches() throws {
+        // `*.cmd text eol=crlf` stores run.cmd with LF; `*.ps1 -text` keeps win.ps1's CRLF.
+        let source = try TempTree()
+        defer { source.remove() }
+        try source.file("SKILL.md", "x\n")
+        try source.file("scripts/run.cmd", "@echo off\n")
+        try source.file("scripts/win.ps1", "Write-Host hi\r\n")
+        let installed = try TempTree()
+        defer { installed.remove() }
+        try installed.file("SKILL.md", "x\n")
+        try installed.file("scripts/run.cmd", "@echo off\r\n")
+        try installed.file("scripts/win.ps1", "Write-Host hi\r\n")
+
+        let hashed = try GitTreeHash.hashDirectory(at: installed.root)
+        let want = try referenceTreeHash(of: source.root)
+        #expect(hashed.treeID != want)
+        #expect(hashed.lineEndingTreeIDs.first != want)
+        #expect(hashed.matches(want))
+        #expect(hashed.lineEndingTreeIDs.count == 3)
+    }
+
+    @Test func manyFilesWithCRLFAreTriedAllAsLFOnly() throws {
+        let tree = try TempTree()
+        defer { tree.remove() }
+        for index in 0...GitTreeHash.maxLineEndingFiles { try tree.file("f\(index).cmd", "\(index)\r\n") }
+        #expect(try GitTreeHash.hashDirectory(at: tree.root).lineEndingTreeIDs.count == 1)
     }
 
     @Test func leavesBinaryAndRealEditsAlone() throws {
@@ -65,7 +93,7 @@ import Testing
         defer { tree.remove() }
         try tree.file("SKILL.md", "x\n")
         try tree.file("icon.bin", "a\u{0}b\r\n")
-        #expect(try GitTreeHash.hashDirectory(at: tree.root).lineEndingTreeID == nil)
+        #expect(try GitTreeHash.hashDirectory(at: tree.root).lineEndingTreeIDs.isEmpty)
 
         let source = try TempTree()
         defer { source.remove() }

@@ -164,15 +164,14 @@ public struct LocalSkill: Sendable {
     /// The skill as its source has it, when an installer stamped its files: the stamps taken off.
     public let unstamped: Unstamped?
     /// The tree with CRLFs read as LF, when a file has one (see `GitTreeHash.Result`).
-    public var lineEndingTreeID: String? = nil
+    public var lineEndingTreeIDs: [String] = []
 
     /// The tree ids the source may have for this skill, the likeliest first: without an
     /// installer's stamps, as the files are, and with CRLFs read as LF.
     public var sourceTreeIDs: [String] {
         var ids: [String] = []
-        for id in [unstamped?.treeID, treeID, lineEndingTreeID] {
-            if let id, !ids.contains(id) { ids.append(id) }
-        }
+        let all = [unstamped?.treeID, treeID].compactMap { $0 } + (unstamped?.lineEndingTreeIDs ?? []) + lineEndingTreeIDs
+        for id in all where !ids.contains(id) { ids.append(id) }
         return ids
     }
 
@@ -189,12 +188,15 @@ public struct LocalSkill: Sendable {
         public let treeID: String
         public let entries: [GitTreeHash.Entry]
         public let skillFile: Data?
+        /// The tree with CRLFs read as LF, as `GitTreeHash.Result.lineEndingTreeIDs`.
+        public var lineEndingTreeIDs: [String] = []
 
         public init(tool: String, treeID: String, entries: [GitTreeHash.Entry], skillFile: Data?) {
             self.tool = tool
             self.treeID = treeID
             self.entries = entries
             self.skillFile = skillFile
+            lineEndingTreeIDs = GitTreeHash.lineEndingTreeIDs(of: entries)
         }
     }
 
@@ -211,7 +213,7 @@ public struct LocalSkill: Sendable {
         let skillFile = FileManager.default.contents(atPath: folder.appendingPathComponent("SKILL.md").path)
         self.init(name: name, treeID: hashed.treeID, entries: hashed.entries, skillFile: skillFile,
                   unstamped: Self.unstamped(hashed.entries, in: folder, skillFile: skillFile))
-        lineEndingTreeID = hashed.lineEndingTreeID
+        lineEndingTreeIDs = hashed.lineEndingTreeIDs
     }
 
     /// The installer whose stamps the files carry, if they carry any.
@@ -225,11 +227,15 @@ public struct LocalSkill: Sendable {
         let changed = entries.map { entry -> GitTreeHash.Entry in
             guard entry.kind == .file || entry.kind == .executable, entry.size <= InstallerStamp.maxBytes,
                   let data = FileManager.default.contents(atPath: folder.appendingPathComponent(entry.path).path),
-                  let stamp = InstallerStamp(data) else { return entry }
+                  // A file written with LF and its stamp, then checked out with CRLF, has the
+                  // stamp only once its CRLFs are read as LF.
+                  let stamp = InstallerStamp(data) ?? GitTreeHash.lineFeedsOnly(data).flatMap(InstallerStamp.init)
+            else { return entry }
             tools.insert(stamp.tool)
             bodies[entry.path] = stamp.body
             return GitTreeHash.Entry(path: entry.path, kind: entry.kind, size: stamp.body.count,
-                                     objectID: GitTreeHash.objectID(type: "blob", body: stamp.body).hex)
+                                     objectID: GitTreeHash.objectID(type: "blob", body: stamp.body).hex,
+                                     lineEndingObjectID: GitTreeHash.lineFeedsOnly(stamp.body).map { GitTreeHash.objectID(type: "blob", body: $0).hex })
         }
         guard tools.count == 1, let tool = tools.first, let tree = GitTreeHash.treeID(ofFiles: changed) else { return nil }
         return Unstamped(tool: tool, treeID: tree, entries: changed, skillFile: bodies["SKILL.md"] ?? skillFile)
@@ -397,10 +403,13 @@ public struct SourceFinder: Sendable {
                            unstamped: unstamped ? tool : nil, folderGone: folderHash == nil, via: via, upstreamHash: folderHash)
         }
 
-        if folderHash == skill.treeID || (folderHash != nil && folderHash == skill.lineEndingTreeID) {
+        if let folderHash, folderHash == skill.treeID || skill.lineEndingTreeIDs.contains(folderHash) {
             return .success(proposal(.identical))
         }
-        if let unstamped = skill.unstamped, folderHash == unstamped.treeID { return .success(proposal(.identical, unstamped: true)) }
+        if let folderHash, let unstamped = skill.unstamped,
+           folderHash == unstamped.treeID || unstamped.lineEndingTreeIDs.contains(folderHash) {
+            return .success(proposal(.identical, unstamped: true))
+        }
         let ids = skill.skillFileIDs
         if let current = upstreamFiles[prefix + "SKILL.md"]?.id, let match = ids.first(where: { $0.id == current }) {
             return .success(proposal(.sameSkillFile(missing: missing), rewritten: match.rewritten, unstamped: match.unstamped))

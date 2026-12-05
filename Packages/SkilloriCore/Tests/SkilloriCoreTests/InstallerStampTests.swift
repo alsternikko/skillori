@@ -22,6 +22,20 @@ import Testing
         return root
     }
 
+    @Test func aStampedSkillCheckedOutWithCRLFMatchesItsSource() throws {
+        // Written with LF and stamped, then checked out with CRLF, next to a launcher that
+        // the source keeps with LF.
+        let text = "---\nname: ls-graphics\n---\n\n# Mockups\n"
+        let crlf = { (line: String) in line.replacingOccurrences(of: "\n", with: "\r\n") }
+        let installed = try Self.folder(["SKILL.md": crlf(Self.stamped(text)), "run.cmd": "@echo off\r\n"])
+        let source = try Self.folder(["SKILL.md": text, "run.cmd": "@echo off\n"])
+        defer { try? FileManager.default.removeItem(at: installed); try? FileManager.default.removeItem(at: source) }
+
+        let local = try LocalSkill(name: "ls-graphics", folder: installed)
+        #expect(local.stampTool == "ls-graphics-connect")
+        #expect(local.isSource(try referenceTreeHash(of: source)))
+    }
+
     @Test func readsAStampWhoseHashIsTheRestOfTheFile() throws {
         let text = "---\nname: ls-graphics\n---\n\n# Mockups\n"
         let stamp = try #require(InstallerStamp(Data(Self.stamped(text).utf8)))
