@@ -7,7 +7,8 @@ import SwiftUI
 /// Debug builds only: `SKILLORI_SNAPSHOT_DIR=/some/dir` renders the main views to PNG files
 /// and quits. Lets us check the UI without screen recording permission. With
 /// `SKILLORI_SNAPSHOT_ONLY=share` it renders the share sheet alone, and asks no source;
-/// with `first-start`, first start's last step alone, with checks on and turned off.
+/// with `first-start`, first start's last step alone, with checks on and turned off; with
+/// `skill:<folder name>`, that skill's page alone.
 /// It links and unlinks skills for its pictures, so like every test run it saves nothing
 /// (`InventoryStore.keepsState`) unless `SKILLORI_TEST_HOME` gives it a home of its own.
 /// Debug builds only: `SKILLORI_UPDATE_PLUGIN=<name@marketplace>` with `SKILLORI_UPDATE_LOG=<file>`
@@ -95,6 +96,17 @@ enum DebugSnapshots {
                     picture(PanelBackdrop { FirstStartView(step: 4, previewsChecksOff: off) }
                         .environment(store).environment(\.colorScheme, scheme),
                             size: CGSize(width: 400, height: 580), to: out.appendingPathComponent("\(name).png"))
+                }
+                NSApp.terminate(nil)
+                return
+            }
+            // `SKILLORI_SNAPSHOT_ONLY=skill:<folder name>` renders that skill's page alone, as the
+            // library shows it after the scan and the source checks.
+            if let only = ProcessInfo.processInfo.environment["SKILLORI_SNAPSHOT_ONLY"], only.hasPrefix("skill:") {
+                let name = String(only.dropFirst("skill:".count))
+                if let skill = store.inventory?.installations.first(where: { $0.directoryName == name }) {
+                    render(LibraryView(path: [.skill(skill.id)]).environment(store), size: CGSize(width: 1120, height: 800),
+                           to: out.appendingPathComponent("skill-\(name).png"))
                 }
                 NSApp.terminate(nil)
                 return
