@@ -409,9 +409,9 @@ public struct SourceFinder: Sendable {
         // least, since a lone file such as a licence is the same in many places.
         let others = (skill.unstamped?.entries ?? skill.entries).filter { $0.kind != .directory && $0.path != "SKILL.md" }
         let othersSame = folderHash != nil && others.count >= 2
-            && others.allSatisfy { upstreamFiles[prefix + $0.path]?.id == $0.objectID }
+            && others.allSatisfy { $0.matches(upstreamFiles[prefix + $0.path]?.id) }
         let othersUnstamped = othersSame && tool != nil
-            && !skill.entries.filter { $0.kind != .directory && $0.path != "SKILL.md" }.allSatisfy { upstreamFiles[prefix + $0.path]?.id == $0.objectID }
+            && !skill.entries.filter { $0.kind != .directory && $0.path != "SKILL.md" }.allSatisfy { $0.matches(upstreamFiles[prefix + $0.path]?.id) }
         let sameName = folderHash != nil && Self.nameVariants(skill.name).contains((subpath as NSString).lastPathComponent.lowercased())
         if !ids.isEmpty {
             switch await history(source, prefix + "SKILL.md") {

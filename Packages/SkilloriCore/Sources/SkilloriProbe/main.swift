@@ -219,8 +219,11 @@ if let findSource {
     case .failure(let reason): print("  can't ask the source: \(reason.rawValue)")
     case .success(let tree):
         for inst in matches {
-            let local = try? GitTreeHash.hashDirectory(at: URL(fileURLWithPath: inst.canonicalPath)).treeID
-            let found = SourceMatcher.candidates(localHash: local, names: [inst.directoryName, inst.displayName], in: tree)
+            let folder = URL(fileURLWithPath: inst.canonicalPath)
+            let ids = (try? LocalSkill(name: folder.lastPathComponent, folder: folder))?.sourceTreeIDs ?? []
+            let local = ids.first
+            let found = SourceMatcher.candidates(localHash: local, sameAs: Array(ids.dropFirst()),
+                                                 names: [inst.directoryName, inst.displayName], in: tree)
             print("  \(inst.canonicalPath) · local \((local ?? "?").prefix(7)) · \(found.count) skill folders in source")
             for candidate in found.prefix(3) {
                 print("    \(candidate.match) · \(candidate.subpath) · \(candidate.hash.prefix(7))")

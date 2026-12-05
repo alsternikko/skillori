@@ -131,6 +131,21 @@ import Testing
         #expect(UpstreamComparer.state(baseline: ids.first, subpath: "skills/run", in: tree) == .updateAvailable(upstreamHash: upstream))
     }
 
+    @Test func aCRLFCheckoutIsNoChangedFileInAnUpdate() throws {
+        let installed = try TempTree()
+        defer { installed.remove() }
+        try installed.file("SKILL.md", "x\n")
+        try installed.file("scripts/run.cmd", "@echo off\r\n")
+        let entries = try GitTreeHash.hashDirectory(at: installed.root).entries
+        let lf = GitTreeHash.objectID(type: "blob", body: Data("@echo off\n".utf8)).hex
+        let newSkill = GitTreeHash.objectID(type: "blob", body: Data("y\n".utf8)).hex
+        let tree = SourceTree(rootHash: "root", folders: ["skills/run": "new"], skillFolders: ["skills/run"],
+                              files: ["skills/run/SKILL.md": SourceFile(id: newSkill, mode: "100644"),
+                                      "skills/run/scripts/run.cmd": SourceFile(id: lf, mode: "100644")])
+        let changes = FileChanges.compare(local: entries, upstream: tree, subpath: "skills/run")
+        #expect(changes.map(\.path) == ["SKILL.md"])
+    }
+
     @Test func aSkillAtTheTopOfItsSourceIsFound() async {
         let trees = GitHubTrees { request in
             let body = #"{"sha":"root","tree":[{"path":"SKILL.md","type":"blob","sha":"f"},{"path":"docs","type":"tree","sha":"d"}]}"#

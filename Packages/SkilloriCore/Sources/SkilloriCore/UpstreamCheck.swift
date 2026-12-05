@@ -226,7 +226,7 @@ public enum FileChanges {
                 changes.append(FileChange(path: path, kind: .added, runnable: FileChange.isRunnable(path: path, executable: executable), modeOnly: false))
                 continue
             }
-            let sameContent = mine.objectID == file.id
+            let sameContent = mine.matches(file.id)
             let sameMode = (mine.kind == .executable) == executable && (mine.kind == .symlink) == (file.mode == "120000")
             if !sameContent || !sameMode {
                 changes.append(FileChange(path: path, kind: .changed,

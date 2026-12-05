@@ -16,6 +16,14 @@ public enum GitTreeHash {
         public let kind: Kind
         public let size: Int
         public let objectID: String
+        /// The blob id with CRLFs read as LF, when the file has one (see `Result`).
+        public var lineEndingObjectID: String? = nil
+
+        /// Whether a file in the source with blob id `id` has this file's content.
+        public func matches(_ id: String?) -> Bool {
+            guard let id else { return false }
+            return id == objectID || id == lineEndingObjectID
+        }
     }
 
     public struct Result: Sendable {
@@ -146,7 +154,8 @@ public enum GitTreeHash {
                 let id = objectID(type: "blob", body: body)
                 let lfID = lineFeedsOnly(body).map { objectID(type: "blob", body: $0) } ?? id
                 raw.append(RawEntry(name: name, mode: executable ? "100755" : "100644", isTree: false, id: id, lfID: lfID))
-                state.entries.append(Entry(path: childRelative, kind: executable ? .executable : .file, size: size, objectID: id.hex))
+                state.entries.append(Entry(path: childRelative, kind: executable ? .executable : .file, size: size, objectID: id.hex,
+                                           lineEndingObjectID: lfID == id ? nil : lfID.hex))
             default:
                 // FIFOs, sockets and devices are not content. Git skips them too.
                 continue
