@@ -81,6 +81,21 @@ import Testing
         #expect(hashed.lineEndingTreeIDs.count == 3)
     }
 
+    @Test func namesThatJoinASlashInOneCharacterStillSplit() throws {
+        // A name that starts with a combining mark, and one that ends in a prepend mark.
+        let source = try TempTree()
+        defer { source.remove() }
+        let installed = try TempTree()
+        defer { installed.remove() }
+        for tree in [source, installed] {
+            try tree.file("dir/\u{301}lead.md", "a\n")
+            try tree.file("d\u{600}/x.md", "b\n")
+        }
+        try source.file("run.cmd", "@echo off\n")
+        try installed.file("run.cmd", "@echo off\r\n")
+        #expect(try GitTreeHash.hashDirectory(at: installed.root).matches(try referenceTreeHash(of: source.root)))
+    }
+
     @Test func manyFilesWithCRLFAreTriedAllAsLFOnly() throws {
         let tree = try TempTree()
         defer { tree.remove() }

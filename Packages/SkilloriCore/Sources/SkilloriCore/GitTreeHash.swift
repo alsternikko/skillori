@@ -33,13 +33,13 @@ public enum GitTreeHash {
         /// The tree ids the folder has when files with CRLF are read with LF, as git stores a file
         /// its attributes check out with CRLF (`*.cmd text eol=crlf`). A source may also keep
         /// some files with CRLF (`*.ps1 -text`), so each such file is tried both ways: all of
-        /// them as LF first. Empty when no file has a CRLF. See `lineEndingTreeIDs(of:)`.
-        public var lineEndingTreeIDs: [String] = []
+        /// them as LF first. Empty when no file has a CRLF. Worked out each time it is read.
+        public var lineEndingTreeIDs: [String] { GitTreeHash.lineEndingTreeIDs(of: entries) }
 
         /// Whether the folder is the tree `id`, as written or with CRLFs read as LF.
         public func matches(_ id: String?) -> Bool {
             guard let id else { return false }
-            return id == treeID || lineEndingTreeIDs.contains(id)
+            return id == treeID || GitTreeHash.hasLineEndingTree(id, in: entries)
         }
     }
 
@@ -64,8 +64,7 @@ public enum GitTreeHash {
         var state = WalkState()
         let id = try hashTree(at: url, relative: "", depth: 0, limits: limits, state: &state)
         // A directory with no hashable content still has the well-known empty tree id.
-        return Result(treeID: (id ?? emptyTreeID).hex, entries: state.entries,
-                      lineEndingTreeIDs: lineEndingTreeIDs(of: state.entries))
+        return Result(treeID: (id ?? emptyTreeID).hex, entries: state.entries)
     }
 
     /// The most files with CRLF that are each tried both ways: 2^n trees. Past it, only the tree
@@ -75,8 +74,23 @@ public enum GitTreeHash {
     /// The tree ids of `files` with some or all of the files that have a CRLF read as LF, all
     /// of them first. Empty when no file has one.
     static func lineEndingTreeIDs(of files: [Entry]) -> [String] {
+        var ids: [String] = []
+        eachLineEndingTree(of: files) { ids.append($0); return false }
+        return ids
+    }
+
+    /// Whether `id` is one of `lineEndingTreeIDs(of: files)`. Stops at the first that is, so
+    /// the usual answer, all of them as LF, costs one tree.
+    static func hasLineEndingTree(_ id: String, in files: [Entry]) -> Bool {
+        var found = false
+        eachLineEndingTree(of: files) { found = $0 == id; return found }
+        return found
+    }
+
+    /// Hands each id of `lineEndingTreeIDs(of:)` to `body`, in order, until it returns true.
+    private static func eachLineEndingTree(of files: [Entry], _ body: (String) -> Bool) {
         let converted = files.indices.filter { files[$0].lineEndingObjectID != nil }
-        guard !converted.isEmpty else { return [] }
+        guard !converted.isEmpty else { return }
         func tree(lf: (Int) -> Bool) -> String? {
             treeID(ofFiles: files.indices.map { index in
                 let entry = files[index]
@@ -84,15 +98,18 @@ public enum GitTreeHash {
                 return Entry(path: entry.path, kind: entry.kind, size: entry.size, objectID: id)
             })
         }
-        guard converted.count <= maxLineEndingFiles else { return tree { _ in true }.map { [$0] } ?? [] }
+        guard converted.count <= maxLineEndingFiles else {
+            if let id = tree(lf: { _ in true }) { _ = body(id) }
+            return
+        }
         let all = (1 << converted.count) - 1
-        var ids: [String] = []
+        var seen: Set<String> = []
         // All of them as LF first, then every other choice.
         for mask in stride(from: all, through: 1, by: -1) {
             let chosen = Set(converted.enumerated().filter { mask & (1 << $0.offset) != 0 }.map(\.element))
-            if let id = tree(lf: { chosen.contains($0) }), !ids.contains(id) { ids.append(id) }
+            guard let id = tree(lf: { chosen.contains($0) }), seen.insert(id).inserted else { continue }
+            if body(id) { return }
         }
-        return ids
     }
 
     /// The bytes with each CRLF made LF, as git's text conversion stores them. Nil for a file

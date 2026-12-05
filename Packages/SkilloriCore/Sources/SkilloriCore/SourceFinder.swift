@@ -164,7 +164,7 @@ public struct LocalSkill: Sendable {
     /// The skill as its source has it, when an installer stamped its files: the stamps taken off.
     public let unstamped: Unstamped?
     /// The tree with CRLFs read as LF, when a file has one (see `GitTreeHash.Result`).
-    public var lineEndingTreeIDs: [String] = []
+    public var lineEndingTreeIDs: [String] { GitTreeHash.lineEndingTreeIDs(of: entries) }
 
     /// The tree ids the source may have for this skill, the likeliest first: without an
     /// installer's stamps, as the files are, and with CRLFs read as LF.
@@ -178,7 +178,7 @@ public struct LocalSkill: Sendable {
     /// Whether a folder in the source with tree id `id` holds this skill as it is here.
     public func isSource(_ id: String?) -> Bool {
         guard let id else { return false }
-        return sourceTreeIDs.contains(id)
+        return id == treeID || GitTreeHash.hasLineEndingTree(id, in: entries) || unstamped?.matches(id) == true
     }
 
     /// The files without an installer's stamps (see `InstallerStamp`).
@@ -189,14 +189,18 @@ public struct LocalSkill: Sendable {
         public let entries: [GitTreeHash.Entry]
         public let skillFile: Data?
         /// The tree with CRLFs read as LF, as `GitTreeHash.Result.lineEndingTreeIDs`.
-        public var lineEndingTreeIDs: [String] = []
+        public var lineEndingTreeIDs: [String] { GitTreeHash.lineEndingTreeIDs(of: entries) }
+
+        /// Whether the source's folder `id` holds these files, as they are or with CRLFs read as LF.
+        public func matches(_ id: String) -> Bool {
+            id == treeID || GitTreeHash.hasLineEndingTree(id, in: entries)
+        }
 
         public init(tool: String, treeID: String, entries: [GitTreeHash.Entry], skillFile: Data?) {
             self.tool = tool
             self.treeID = treeID
             self.entries = entries
             self.skillFile = skillFile
-            lineEndingTreeIDs = GitTreeHash.lineEndingTreeIDs(of: entries)
         }
     }
 
@@ -213,7 +217,6 @@ public struct LocalSkill: Sendable {
         let skillFile = FileManager.default.contents(atPath: folder.appendingPathComponent("SKILL.md").path)
         self.init(name: name, treeID: hashed.treeID, entries: hashed.entries, skillFile: skillFile,
                   unstamped: Self.unstamped(hashed.entries, in: folder, skillFile: skillFile))
-        lineEndingTreeIDs = hashed.lineEndingTreeIDs
     }
 
     /// The installer whose stamps the files carry, if they carry any.
@@ -403,11 +406,10 @@ public struct SourceFinder: Sendable {
                            unstamped: unstamped ? tool : nil, folderGone: folderHash == nil, via: via, upstreamHash: folderHash)
         }
 
-        if let folderHash, folderHash == skill.treeID || skill.lineEndingTreeIDs.contains(folderHash) {
+        if let folderHash, folderHash == skill.treeID || GitTreeHash.hasLineEndingTree(folderHash, in: skill.entries) {
             return .success(proposal(.identical))
         }
-        if let folderHash, let unstamped = skill.unstamped,
-           folderHash == unstamped.treeID || unstamped.lineEndingTreeIDs.contains(folderHash) {
+        if let folderHash, let unstamped = skill.unstamped, unstamped.matches(folderHash) {
             return .success(proposal(.identical, unstamped: true))
         }
         let ids = skill.skillFileIDs

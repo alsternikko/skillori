@@ -49,9 +49,9 @@ extension GitTreeHash {
             case .directory: "40000"
             }
         }
-        func build(_ files: [(path: ArraySlice<Substring>, entry: Entry)]) -> String? {
+        func build(_ files: [(path: ArraySlice<String>, entry: Entry)]) -> String? {
             var direct: [(mode: String, name: String, id: String)] = []
-            var folders: [String: [(path: ArraySlice<Substring>, entry: Entry)]] = [:]
+            var folders: [String: [(path: ArraySlice<String>, entry: Entry)]] = [:]
             for (path, entry) in files {
                 guard let first = path.first else { continue }
                 if path.count == 1 {
@@ -68,6 +68,10 @@ extension GitTreeHash {
         }
         let listed = files.filter { $0.kind != .directory }
         guard !listed.isEmpty else { return emptyTreeID.hex }
-        return build(listed.map { (ArraySlice($0.path.split(separator: "/")), $0) })
+        // Split on the byte "/": Swift's own split compares characters, and a name that starts
+        // with a combining mark would take the slash before it into one character.
+        return build(listed.map { entry in
+            (ArraySlice(entry.path.utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }), entry)
+        })
     }
 }
