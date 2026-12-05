@@ -108,6 +108,29 @@ import Testing
         #expect(SourceMatcher.candidates(localHash: nil, names: [], in: tree).allSatisfy { $0.match == .other })
     }
 
+    @Test func aLinkedSkillWithCRLFMatchesItsLFSource() throws {
+        // A linked skill's launcher checked out with CRLF; the source keeps it with LF.
+        let source = try TempTree()
+        defer { source.remove() }
+        try source.file("SKILL.md", "x\n")
+        try source.file("scripts/run.cmd", "@echo off\n")
+        let installed = try TempTree()
+        defer { installed.remove() }
+        try installed.file("SKILL.md", "x\n")
+        try installed.file("scripts/run.cmd", "@echo off\r\n")
+        let upstream = try referenceTreeHash(of: source.root)
+
+        let local = try LocalSkill(name: "run", folder: installed.root)
+        #expect(local.treeID != upstream)
+        #expect(local.isSource(upstream))
+        let ids = local.sourceTreeIDs
+        let tree = SourceTree(rootHash: "root", folders: ["skills/run": upstream], skillFolders: ["skills/run"])
+        #expect(UpstreamComparer.state(baseline: ids.first, sameAs: Array(ids.dropFirst()), subpath: "skills/run", in: tree) == .upToDate)
+        #expect(SourceMatcher.candidates(localHash: ids.first, sameAs: Array(ids.dropFirst()), names: [], in: tree).first?.match == .identical)
+        // Without the other ids it reads as an update: what the reader saw before.
+        #expect(UpstreamComparer.state(baseline: ids.first, subpath: "skills/run", in: tree) == .updateAvailable(upstreamHash: upstream))
+    }
+
     @Test func aSkillAtTheTopOfItsSourceIsFound() async {
         let trees = GitHubTrees { request in
             let body = #"{"sha":"root","tree":[{"path":"SKILL.md","type":"blob","sha":"f"},{"path":"docs","type":"tree","sha":"d"}]}"#

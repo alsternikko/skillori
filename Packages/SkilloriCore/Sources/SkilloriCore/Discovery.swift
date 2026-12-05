@@ -362,8 +362,10 @@ public struct DiscoveryEngine: Sendable {
             guard let key = fileIdentity(dir), var installation = builder.installations[key] else { continue }
             let local: Provenance.LocalState
             do {
-                let hash = try treeID(at: dir)
-                local = hash == entry.skillFolderHash ? .matchesBaseline : .modified(localHash: hash)
+                // A checkout can write a file with CRLF that the source keeps with LF
+                // (`*.cmd text eol=crlf`); that is the same file, not a change made here.
+                let hashed = try GitTreeHash.hashDirectory(at: dir)
+                local = hashed.matches(entry.skillFolderHash) ? .matchesBaseline : .modified(localHash: hashed.treeID)
             } catch {
                 local = .hashFailed(String(describing: error))
             }

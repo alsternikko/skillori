@@ -192,16 +192,17 @@ final class InventoryStore {
                 installerProblems[package] = nil
                 let paths = members.map(\.canonicalPath)
                 let local = await Task.detached(priority: .utility) {
-                    Dictionary(uniqueKeysWithValues: paths.map { ($0, try? GitTreeHash.hashDirectory(at: URL(fileURLWithPath: $0)).treeID) })
+                    Dictionary(uniqueKeysWithValues: paths.map { ($0, try? GitTreeHash.hashDirectory(at: URL(fileURLWithPath: $0))) })
                 }.value
                 for installation in members {
                     let key = Self.linkKey(for: installation)
-                    let here = local[installation.canonicalPath] ?? nil
+                    let hashed = local[installation.canonicalPath] ?? nil
+                    let here = hashed?.treeID
                     links[key]?.localHash = here
                     let state: UpstreamState = switch trial.skills[installation.directoryName.lowercased()]
                         ?? trial.skills[installation.displayName.lowercased()] {
                     case nil: .cannotCheck(.folderGone)
-                    case let id? where id == here: .upToDate
+                    case let id? where hashed?.matches(id) == true: .upToDate
                     case let id?: .updateAvailable(upstreamHash: id)
                     }
                     found[key] = UpstreamReading(state: state, checkedAt: now)
@@ -989,7 +990,7 @@ final class InventoryStore {
         let linked = tracked.filter { link(for: $0) != nil }
         let localHashes = await Task.detached(priority: .utility) {
             Dictionary(uniqueKeysWithValues: linked.map { installation in
-                (installation.id, Self.sourceHash(of: installation))
+                (installation.id, Self.sourceHashes(of: installation))
             })
         }.value
         let questions = tracked.compactMap { installation -> UpstreamQuestion? in
@@ -997,10 +998,11 @@ final class InventoryStore {
             // Behind the reader's own key: never asked, so never counted as unanswered.
             if case .package? = link(for: installation)?.source { return nil }
             if link(for: installation) != nil {
-                let local = localHashes[installation.id] ?? nil
-                links[key]?.localHash = local
+                let local = localHashes[installation.id] ?? []
+                links[key]?.localHash = local.first
                 return UpstreamQuestion(key: key, source: upstreamSource(for: installation),
-                                        subpath: sourceSubpath(for: installation), baseline: local)
+                                        subpath: sourceSubpath(for: installation), baseline: local.first,
+                                        sameAs: Array(local.dropFirst()))
             }
             guard case .skillsLock(_, _, let subpath, let baseline, _) = installation.provenance else { return nil }
             return UpstreamQuestion(key: key, source: upstreamSource(for: installation), subpath: subpath, baseline: baseline)
@@ -1295,6 +1297,8 @@ final class InventoryStore {
     struct LinkSearch {
         let source: SkillSource
         let localHash: String?
+        /// Every id the source may have for the local files, `localHash` first.
+        let localHashes: [String]
         let candidates: [SourceCandidate]
         /// The folder the pasted address pointed at, if it pointed at one.
         let suggested: String?
@@ -1329,7 +1333,7 @@ final class InventoryStore {
         let isInstaller = if case .installer = source { true } else { false }
         let path = installation.canonicalPath
         async let local = Task.detached(priority: .utility) {
-            Self.sourceHash(atPath: path)
+            Self.sourceHashes(atPath: path)
         }.value
         let answer: Result<SourceTree, UpstreamState.Reason>
         if case .installer(let script) = source {
@@ -1342,11 +1346,13 @@ final class InventoryStore {
         switch answer {
         case .failure(let reason): return .failure(.source(reason, installer: isInstaller))
         case .success(let tree):
-            let localHash = await local
+            let localHashes = await local
             let names = [installation.directoryName, installation.displayName]
-            let candidates = SourceMatcher.candidates(localHash: localHash, names: names, in: tree)
+            let candidates = SourceMatcher.candidates(localHash: localHashes.first, sameAs: Array(localHashes.dropFirst()),
+                                                      names: names, in: tree)
             guard !candidates.isEmpty else { return .failure(.noSkills(installer: isInstaller)) }
-            return .success(LinkSearch(source: source, localHash: localHash, candidates: candidates, suggested: subpath))
+            return .success(LinkSearch(source: source, localHash: localHashes.first, localHashes: localHashes,
+                                       candidates: candidates, suggested: subpath))
         }
     }
 
@@ -1367,7 +1373,7 @@ final class InventoryStore {
                        subpath: "", linkedAt: now, localHash: search.localHash)
         }
         // The search already has the answer a check would give.
-        let state: UpstreamState = candidate.hash == search.localHash ? .upToDate : .updateAvailable(upstreamHash: candidate.hash)
+        let state: UpstreamState = search.localHashes.contains(candidate.hash) ? .upToDate : .updateAvailable(upstreamHash: candidate.hash)
         readings[key] = UpstreamReading(state: state, checkedAt: now)
         pastSources[key] = nil
         save()
@@ -1610,20 +1616,22 @@ final class InventoryStore {
         local.map { $0.unstamped?.treeID ?? $0.treeID }
     }
 
-    nonisolated static func sourceHash(of installation: Installation) -> String? {
-        sourceHash(atPath: installation.canonicalPath)
+    /// Every id the source may have for the skill's files, `sourceHash` first: also with CRLFs
+    /// read as LF, as git stores a file its attributes check out with CRLF.
+    nonisolated static func sourceHashes(of installation: Installation) -> [String] {
+        sourceHashes(atPath: installation.canonicalPath)
     }
 
-    nonisolated static func sourceHash(atPath path: String) -> String? {
+    nonisolated static func sourceHashes(atPath path: String) -> [String] {
         let folder = URL(fileURLWithPath: path)
-        return sourceHash(of: try? LocalSkill(name: folder.lastPathComponent, folder: folder))
+        return (try? LocalSkill(name: folder.lastPathComponent, folder: folder))?.sourceTreeIDs ?? []
     }
 
     func link(_ group: UnlinkedGroup, to proposal: SourceProposal) {
         let now = Date()
         let state: UpstreamState = if proposal.folderGone {
             .cannotCheck(.folderGone)
-        } else if let upstream = proposal.upstreamHash, upstream != Self.sourceHash(of: group.local) {
+        } else if let upstream = proposal.upstreamHash, group.local?.isSource(upstream) != true {
             .updateAvailable(upstreamHash: upstream)
         } else {
             .upToDate

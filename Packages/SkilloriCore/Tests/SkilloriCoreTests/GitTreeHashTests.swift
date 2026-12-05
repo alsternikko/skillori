@@ -42,6 +42,38 @@ import Testing
         #expect(try GitTreeHash.hashDirectory(at: tree.root).treeID != first)
     }
 
+    @Test func readsCRLFAsTheSourceStoresIt() throws {
+        // The source keeps a launcher with LF; its attributes check it out with CRLF.
+        let source = try TempTree()
+        defer { source.remove() }
+        try source.file("SKILL.md", "x\n")
+        try source.file("scripts/run.cmd", "@echo off\nsetlocal\n")
+        let installed = try TempTree()
+        defer { installed.remove() }
+        try installed.file("SKILL.md", "x\n")
+        try installed.file("scripts/run.cmd", "@echo off\r\nsetlocal\r\n")
+
+        let hashed = try GitTreeHash.hashDirectory(at: installed.root)
+        #expect(hashed.treeID == (try referenceTreeHash(of: installed.root)))
+        #expect(hashed.lineEndingTreeID == (try referenceTreeHash(of: source.root)))
+        #expect(hashed.matches(try referenceTreeHash(of: source.root)))
+        #expect(try GitTreeHash.hashDirectory(at: source.root).lineEndingTreeID == nil)
+    }
+
+    @Test func leavesBinaryAndRealEditsAlone() throws {
+        let tree = try TempTree()
+        defer { tree.remove() }
+        try tree.file("SKILL.md", "x\n")
+        try tree.file("icon.bin", "a\u{0}b\r\n")
+        #expect(try GitTreeHash.hashDirectory(at: tree.root).lineEndingTreeID == nil)
+
+        let source = try TempTree()
+        defer { source.remove() }
+        try source.file("SKILL.md", "one\n")
+        try tree.file("SKILL.md", "two\r\n")
+        #expect(!(try GitTreeHash.hashDirectory(at: tree.root).matches(try referenceTreeHash(of: source.root))))
+    }
+
     @Test func emptyDirectoryIsEmptyTree() throws {
         let tree = try TempTree()
         defer { tree.remove() }

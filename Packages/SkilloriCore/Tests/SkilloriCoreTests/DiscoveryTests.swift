@@ -114,6 +114,23 @@ import Testing
         }
     }
 
+    @Test func lineEndingsAloneAreNoLocalChange() throws {
+        let home = try makeHome()
+        defer { home.remove() }
+        try home.file(".agents/skills/animate/scripts/run.cmd", "@echo off\nsetlocal\n")
+        let skillDir = home.root.appendingPathComponent(".agents/skills/animate")
+        try writeLock(home, hash: try referenceTreeHash(of: skillDir))
+        // What `npx skills` writes from a source whose attributes say `*.cmd text eol=crlf`.
+        try home.file(".agents/skills/animate/scripts/run.cmd", "@echo off\r\nsetlocal\r\n")
+
+        let animate = DiscoveryEngine(home: home.root).scan().installations.first { $0.displayName == "animate" }
+        guard case .skillsLock(_, _, _, _, let local)? = animate?.provenance else {
+            Issue.record("Expected skills lock provenance, got \(String(describing: animate?.provenance))")
+            return
+        }
+        #expect(local == .matchesBaseline)
+    }
+
     @Test func unregisteredProjectsAreNotScanned() throws {
         let home = try makeHome()
         defer { home.remove() }

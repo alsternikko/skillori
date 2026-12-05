@@ -190,7 +190,7 @@ struct FindSourcesSheet: View {
     private var updatable: [(group: InventoryStore.UnlinkedGroup, adoption: InventoryStore.LinkedAdoption)] {
         groups.compactMap { group in
             guard let proposal = chosenProposal(for: group), !proposal.folderGone,
-                  let upstream = proposal.upstreamHash, upstream != group.local?.treeID,
+                  let upstream = proposal.upstreamHash, group.local?.isSource(upstream) != true,
                   let adoption = store.adoption(of: group.installations, from: proposal.source, subpath: proposal.subpath) else { return nil }
             return (group, adoption)
         }

@@ -244,13 +244,14 @@ public enum FileChanges {
 
 public enum UpstreamComparer {
     /// Compares the baseline the installer recorded with the same folder in the source.
-    /// The ids are git tree ids, so equal ids mean identical content.
-    public static func state(baseline: String?, subpath: String?, in tree: SourceTree) -> UpstreamState {
+    /// The ids are git tree ids, so equal ids mean identical content. `sameAs` are other ids the
+    /// same files may have in the source, such as with CRLFs read as LF.
+    public static func state(baseline: String?, sameAs: [String] = [], subpath: String?, in tree: SourceTree) -> UpstreamState {
         guard let baseline, !baseline.isEmpty else { return .cannotCheck(.noBaseline) }
         guard let current = tree.hash(of: subpath) else {
             return .cannotCheck(tree.truncated ? .failed : .folderGone)
         }
-        return current == baseline ? .upToDate : .updateAvailable(upstreamHash: current)
+        return current == baseline || sameAs.contains(current) ? .upToDate : .updateAvailable(upstreamHash: current)
     }
 }
 
@@ -563,12 +564,15 @@ public struct UpstreamQuestion: Sendable {
     public let source: SkillSource?
     public let subpath: String?
     public let baseline: String?
+    /// Other ids the baseline's files may have in the source (see `UpstreamComparer`).
+    public let sameAs: [String]
 
-    public init(key: String, source: SkillSource?, subpath: String?, baseline: String?) {
+    public init(key: String, source: SkillSource?, subpath: String?, baseline: String?, sameAs: [String] = []) {
         self.key = key
         self.source = source
         self.subpath = subpath
         self.baseline = baseline
+        self.sameAs = sameAs
     }
 }
 
@@ -617,7 +621,7 @@ public enum UpstreamChecker {
                 for question in bySource[source] ?? [] {
                     switch result.tree {
                     case .success(let tree):
-                        answers[question.key] = UpstreamAnswer(state: UpstreamComparer.state(baseline: question.baseline,
+                        answers[question.key] = UpstreamAnswer(state: UpstreamComparer.state(baseline: question.baseline, sameAs: question.sameAs,
                                                                                              subpath: question.subpath, in: tree))
                     case .failure(let reason):
                         answers[question.key] = UpstreamAnswer(state: .cannotCheck(reason), notice: result.notice)
@@ -658,12 +662,13 @@ public struct SourceCandidate: Sendable, Equatable, Identifiable {
 public enum SourceMatcher {
     /// The skill folders of a source, best match first: identical content, then the same
     /// name, then the rest in order. Nothing is guessed: a name match is only a name match.
-    public static func candidates(localHash: String?, names: [String], in tree: SourceTree) -> [SourceCandidate] {
+    /// `sameAs` are other ids the local files may have in the source (see `UpstreamComparer`).
+    public static func candidates(localHash: String?, sameAs: [String] = [], names: [String], in tree: SourceTree) -> [SourceCandidate] {
         let wanted = Set(names.map { $0.lowercased() })
         return tree.skillFolders.compactMap { folder -> SourceCandidate? in
             guard let hash = tree.hash(of: folder) else { return nil }
             let last = (folder as NSString).lastPathComponent.lowercased()
-            let match: SourceCandidate.Match = hash == localHash ? .identical : wanted.contains(last) ? .sameName : .other
+            let match: SourceCandidate.Match = hash == localHash || sameAs.contains(hash) ? .identical : wanted.contains(last) ? .sameName : .other
             return SourceCandidate(subpath: folder, hash: hash, match: match)
         }
         .sorted { a, b in a.match != b.match ? a.match < b.match : a.subpath < b.subpath }

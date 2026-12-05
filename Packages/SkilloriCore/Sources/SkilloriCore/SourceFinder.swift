@@ -163,6 +163,24 @@ public struct LocalSkill: Sendable {
     public let skillFile: Data?
     /// The skill as its source has it, when an installer stamped its files: the stamps taken off.
     public let unstamped: Unstamped?
+    /// The tree with CRLFs read as LF, when a file has one (see `GitTreeHash.Result`).
+    public var lineEndingTreeID: String? = nil
+
+    /// The tree ids the source may have for this skill, the likeliest first: without an
+    /// installer's stamps, as the files are, and with CRLFs read as LF.
+    public var sourceTreeIDs: [String] {
+        var ids: [String] = []
+        for id in [unstamped?.treeID, treeID, lineEndingTreeID] {
+            if let id, !ids.contains(id) { ids.append(id) }
+        }
+        return ids
+    }
+
+    /// Whether a folder in the source with tree id `id` holds this skill as it is here.
+    public func isSource(_ id: String?) -> Bool {
+        guard let id else { return false }
+        return sourceTreeIDs.contains(id)
+    }
 
     /// The files without an installer's stamps (see `InstallerStamp`).
     public struct Unstamped: Sendable, Equatable {
@@ -193,6 +211,7 @@ public struct LocalSkill: Sendable {
         let skillFile = FileManager.default.contents(atPath: folder.appendingPathComponent("SKILL.md").path)
         self.init(name: name, treeID: hashed.treeID, entries: hashed.entries, skillFile: skillFile,
                   unstamped: Self.unstamped(hashed.entries, in: folder, skillFile: skillFile))
+        lineEndingTreeID = hashed.lineEndingTreeID
     }
 
     /// The installer whose stamps the files carry, if they carry any.
@@ -378,7 +397,9 @@ public struct SourceFinder: Sendable {
                            unstamped: unstamped ? tool : nil, folderGone: folderHash == nil, via: via, upstreamHash: folderHash)
         }
 
-        if folderHash == skill.treeID { return .success(proposal(.identical)) }
+        if folderHash == skill.treeID || (folderHash != nil && folderHash == skill.lineEndingTreeID) {
+            return .success(proposal(.identical))
+        }
         if let unstamped = skill.unstamped, folderHash == unstamped.treeID { return .success(proposal(.identical, unstamped: true)) }
         let ids = skill.skillFileIDs
         if let current = upstreamFiles[prefix + "SKILL.md"]?.id, let match = ids.first(where: { $0.id == current }) {
