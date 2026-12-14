@@ -234,6 +234,13 @@ final class UpdateRunner {
     /// said when the run started. A run's result belongs to these: see `InventoryStore.currentRun`.
     private(set) var targets: [String: String] = [:]
     private(set) var output = ""
+    /// How the installer ended, when it ran and ended badly. Nil otherwise.
+    private(set) var ending: Ending?
+    enum Ending: Equatable {
+        case timedOut
+        case stopped
+        case exited(Int32)
+    }
 
     var isRunning: Bool { phase == .running }
     /// Stops the run in progress. Nil when nothing runs.
@@ -274,6 +281,7 @@ final class UpdateRunner {
             self.names = names
             self.targets = targets
             output = ""
+            ending = nil
             phase = .failed("This skill's folder name cannot be passed to a command.")
             return false
         }
@@ -288,6 +296,7 @@ final class UpdateRunner {
         self.names = names
         self.targets = targets
         output = ""
+        ending = nil
         phase = .running
         let control = ShellControl()
         self.control = control
@@ -311,11 +320,15 @@ final class UpdateRunner {
             // Let the last lines land before the verdict.
             try? await Task.sleep(for: .milliseconds(120))
             guard status == 0 else {
+                // The store says what the files hold once it has read them again (`settleFailedRun`).
                 if control.didTimeOut {
-                    phase = .failed("Stopped after five minutes without finishing.")
+                    ending = .timedOut
+                    phase = .failed("Stopped after five minutes without finishing. Skillori reads the files again now.")
                 } else if control.wasStopped {
-                    phase = .failed("Stopped. The installer may have updated some of the files; Skillori reads them again now.")
+                    ending = .stopped
+                    phase = .failed("Stopped. Skillori reads the files again to see what the installer changed.")
                 } else {
+                    ending = .exited(status)
                     phase = .failed("The installer ended with code \(status).")
                 }
                 return finished
@@ -324,6 +337,15 @@ final class UpdateRunner {
         }
         phase = .succeeded
         return finished
+    }
+
+    /// Says more about a run that ended badly, once the files have been read again. The run
+    /// keeps the time it ended.
+    func restate(_ why: String) {
+        guard case .failed = phase else { return }
+        let ended = endedAt
+        phase = .failed(why)
+        endedAt = ended
     }
 
     /// Adds printed text the way a terminal would show it: colour codes dropped, and a line
@@ -351,7 +373,8 @@ final class UpdateRunner {
 
     #if DEBUG
     /// A finished run for pictures.
-    func setSample(names: [String], phase: Phase, output: String, targets: [String: String] = [:]) {
+    func setSample(names: [String], phase: Phase, output: String, targets: [String: String] = [:], ending: Ending? = nil) {
+        self.ending = ending
         self.names = names
         self.targets = targets
         self.phase = phase

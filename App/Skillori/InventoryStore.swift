@@ -28,6 +28,14 @@ final class InventoryStore {
     /// by `sourceKey`. A copy that is one of them is the source's, even when the lock file was
     /// left on an older one (see `sourceVersion(of:)`).
     private(set) var sourceVersions: [String: [String]] = [:]
+    /// Skills an update stopped in the middle of, by `sourceKey`: the installer had written some
+    /// of the source's files and not others. Holds while the files are as the run left them.
+    private(set) var halfway: [String: Halfway] = [:]
+    struct Halfway: Codable, Equatable {
+        /// The git tree id of the files the run left.
+        let localHash: String
+        let at: Date
+    }
     /// Sources the reader has pointed out for skills that came with no record, or whose recorded
     /// source is gone, by `sourceKey`.
     private(set) var links: [String: SourceLink] = [:]
@@ -159,7 +167,7 @@ final class InventoryStore {
         InstallerKeys.remove(for: installer.package)
         keyedPackages.remove(installer.package)
         installerProblems[installer.package] = nil
-        for key in keysLinked(to: installer.package) { readings[key] = nil; held[key] = nil; sourceVersions[key] = nil }
+        for key in keysLinked(to: installer.package) { readings[key] = nil; held[key] = nil; sourceVersions[key] = nil; halfway[key] = nil }
         save()
     }
 
@@ -240,6 +248,9 @@ final class InventoryStore {
         /// The source's name, as the line said it before the update.
         let source: String
         let at: Date
+        /// The files were already the source's version and only the installer's record was behind:
+        /// the run wrote the record, and nothing an agent reads changed.
+        var recordOnly = false
         /// The installer's last lines stay in view for a moment, then fold away first.
         var showsOutput = true
 
@@ -504,12 +515,113 @@ final class InventoryStore {
     }
 
     /// The installer wrote the source's current files but its lock file still records an older
-    /// version: an update that stopped between the two. Nothing for the reader to do; the next
-    /// update writes the record.
+    /// version: an update that stopped between the two. The installer writes the record only
+    /// after the files, so its `update` sees the old record, fetches the same files again and
+    /// writes the record with them.
     func lockIsBehind(_ installation: Installation) -> Bool {
         guard case .skillsLock(_, _, _, _, .modified) = installation.provenance,
               case .updateAvailable(let upstream)? = reading(for: installation)?.state else { return false }
         return sourceVersion(of: installation) == upstream
+    }
+
+    /// The git tree id of an installer-recorded skill's files, as this Mac was last read.
+    func localTree(of installation: Installation) -> String? {
+        guard case .skillsLock(_, _, _, let baseline, let local) = installation.provenance else { return nil }
+        switch local {
+        case .matchesBaseline: return baseline
+        case .modified(let localHash, _): return localHash
+        case .hashFailed: return nil
+        }
+    }
+
+    /// The update that left this skill's files part new and part old, while they still are.
+    func stoppedHalfway(_ installation: Installation) -> Halfway? {
+        guard link(for: installation) == nil, !isKeptLocal(installation),
+              case .skillsLock(_, _, _, _, .modified(let localHash, _)) = installation.provenance,
+              let key = sourceKey(for: installation), let mark = halfway[key], mark.localHash == localHash else { return nil }
+        return mark
+    }
+
+    /// A recorded skill's files when an update of it began, to tell afterwards what a run that
+    /// ended badly left.
+    struct FilesBefore {
+        let name: String
+        let tree: String?
+        /// The files were a version of the source then (or what an earlier stopped run left), so
+        /// any other files afterwards are the installer's doing, not the reader's.
+        let ofSource: Bool
+    }
+
+    /// What `settleFailedRun` needs from these skills, by folder. Only skills the installer
+    /// recorded and the reader hasn't linked: the others are added from a link, not updated.
+    func filesBefore(_ installations: [Installation]) -> [String: FilesBefore] {
+        var out: [String: FilesBefore] = [:]
+        for installation in installations {
+            guard case .skillsLock = installation.provenance, link(for: installation) == nil else { continue }
+            out[installation.canonicalPath] = FilesBefore(
+                name: installation.displayName, tree: localTree(of: installation),
+                ofSource: sourceVersion(of: installation) != nil || stoppedHalfway(installation) != nil)
+        }
+        return out
+    }
+
+    /// After an update that ended badly, says what the installer left, read from the files
+    /// rather than guessed, and marks skills it left partway. The installer empties a skill's
+    /// folder and then writes the new files, so a run that stopped leaves some of them missing.
+    func settleFailedRun(before: [String: FilesBefore]) {
+        guard case .failed = updater.phase, let ending = updater.ending else { return }
+        var half: [String] = [], whole: [String] = [], unclear: [String] = [], behind = false, untouched = 0
+        var found = Set<String>()
+        for installation in inventory?.installations ?? [] {
+            guard let was = before[installation.canonicalPath] else { continue }
+            found.insert(installation.canonicalPath)
+            guard case .skillsLock = installation.provenance, link(for: installation) == nil,
+                  let key = sourceKey(for: installation), let now = localTree(of: installation) else {
+                unclear.append(was.name)
+                continue
+            }
+            if now == was.tree {
+                untouched += 1
+            } else if sourceVersion(of: installation) != nil {
+                whole.append(was.name)
+                if lockIsBehind(installation) { behind = true }
+                halfway[key] = nil
+            } else if was.ofSource {
+                half.append(was.name)
+                halfway[key] = Halfway(localHash: now, at: Date())
+            } else {
+                // The reader's own changes were there before: what the run made of them can't be told.
+                unclear.append(was.name)
+            }
+        }
+        // A folder the installer emptied and left without its SKILL.md is no skill any more.
+        let gone = before.filter { !found.contains($0.key) }.map(\.value.name).sorted()
+        let reason = switch ending {
+        case .timedOut: "Stopped after five minutes without finishing."
+        case .stopped: "Stopped."
+        case .exited(let code): "The installer ended with code \(code)."
+        }
+        var said: [String] = []
+        if !gone.isEmpty {
+            said.append("The folder of \(Assist.names(gone)) is empty or gone now. Run it again to put \(gone.count == 1 ? "it" : "them") back.")
+        }
+        if !half.isEmpty {
+            said.append("It got partway through \(Assist.names(half)): some of the new files are in place and the rest are missing. Run it again to finish.")
+        }
+        if !unclear.isEmpty {
+            said.append("\(Assist.names(unclear)) changed, but Skillori can’t tell how far the installer got.")
+        }
+        if said.isEmpty, !whole.isEmpty, untouched == 0 {
+            said.append(behind ? "The files are the source’s version all the same; only the installer’s record of them is behind."
+                : "The files are the source’s version all the same.")
+        } else if said.isEmpty, !whole.isEmpty {
+            said.append("\(Assist.names(whole)) got the source’s version; the rest weren’t changed.")
+        } else if said.isEmpty, untouched > 0 {
+            said.append("No files were changed.")
+        }
+        let outcome = said.joined(separator: " ")
+        updater.restate(outcome.isEmpty ? reason : reason + " " + outcome)
+        save()
     }
 
     /// Keeps the version a source answered with, so a copy of it still reads as the source's
@@ -592,7 +704,13 @@ final class InventoryStore {
                 if case .updateAvailable = state { return .heldBack(sourceMoved: true) }
                 return .heldBack(sourceMoved: false)
             }
-            if case .modified = local, version == nil { return .changedHere }
+            if case .modified = local, version == nil {
+                // Part new and part old after an update that stopped: running it again finishes it.
+                if stoppedHalfway(installation) != nil, case .updateAvailable(let upstream)? = state {
+                    return .updateAvailable(upstream: upstream)
+                }
+                return .changedHere
+            }
             switch state {
             case .updateAvailable(let upstream): return .updateAvailable(upstream: upstream)
             case .upToDate: return .upToDate
@@ -786,6 +904,9 @@ final class InventoryStore {
         // What each skill is to be brought to, so the result can tell when it no longer applies.
         let targets = Dictionary(installations.compactMap { installation in runTarget(of: installation).map { (installation.id, $0) } },
                                  uniquingKeysWith: { first, _ in first })
+        // The files as they are now, to tell afterwards what a run that ended badly left.
+        let before = filesBefore(installations)
+        let recordOnly = installations.allSatisfy(lockIsBehind)
         if plan.isEmpty {
             // Only a recorded skill with a name that can't be passed on gets here; the run says so.
             // One linked in place of a gone source is not updated from the old one.
@@ -798,12 +919,20 @@ final class InventoryStore {
         }
         Notifier.shared.runEnded(names: names, phase: updater.phase)
         expireRunResultsLater()
-        if case .succeeded = updater.phase { showReceipt(Receipt(installations: installations, source: source, at: Date())) }
+        if case .succeeded = updater.phase {
+            showReceipt(Receipt(installations: installations, source: source, at: Date(), recordOnly: recordOnly))
+        }
         // Read this Mac, then ask only the sources of the skills that ran. Asking every source
         // after every update used up GitHub's hourly allowance, and the reader then saw a
         // line about all their skills when they had updated one.
         await rescan()
         runReadAt = Date()
+        settleFailedRun(before: before)
+        // Only the record, unless the source moved on in the meantime and the installer brought new files.
+        if recordOnly, receipt?.recordOnly == true {
+            let now = filesBefore((inventory?.installations ?? []).filter { before[$0.canonicalPath] != nil })
+            if before.contains(where: { now[$0.key]?.tree != $0.value.tree }) { receipt?.recordOnly = false }
+        }
         let keys = Set((inventory?.installations ?? []).filter { names.contains($0.directoryName) }.compactMap { sourceKey(for: $0) })
         await checkSources(force: true, only: keys.isEmpty ? nil : keys)
     }
@@ -940,6 +1069,7 @@ final class InventoryStore {
                 readings[key] = nil
                 held[key] = nil
                 sourceVersions[key] = nil
+                halfway[key] = nil
                 if let from = adoption.recorded[key], from != adoption.plan.source.name {
                     moves[key] = Move(from: from, to: adoption.plan.source.name, at: Date())
                 }
@@ -1115,6 +1245,10 @@ final class InventoryStore {
         next = next.filter { asked.contains($0.key) || present.contains($0.key) || !scanWasComplete }
         readings = next
         sourceVersions = sourceVersions.filter { next[$0.key] != nil }
+        // A mark of an update that stopped holds only while the files are as it left them.
+        halfway = halfway.filter { key, mark in
+            next[key] != nil && current.installations.contains { sourceKey(for: $0) == key && localTree(of: $0) == mark.localHash }
+        }
         if only == nil {
             unanswered = failed
             lastProblem = problem
@@ -1453,6 +1587,7 @@ final class InventoryStore {
         readings[key] = nil
         held[key] = nil
         sourceVersions[key] = nil
+        halfway[key] = nil
         pastSources[key] = nil
         save()
         if InstallerKeys.has(info.package) { keyedPackages.insert(info.package) }
@@ -1713,6 +1848,7 @@ final class InventoryStore {
         readings[key] = nil
         held[key] = nil
         sourceVersions[key] = nil
+        halfway[key] = nil
         // A key no linked skill uses any more is not kept.
         if let package, !links.values.contains(where: { $0.package == package }) {
             if keepsState { InstallerKeys.remove(for: package) }
@@ -1736,6 +1872,7 @@ final class InventoryStore {
         var moves: [String: Move]?
         var pastSources: [String: PastSource]?
         var sourceVersions: [String: [String]]?
+        var halfway: [String: Halfway]?
     }
 
     private static var savedURL: URL? {
@@ -1777,6 +1914,7 @@ final class InventoryStore {
         moves = saved.moves ?? [:]
         pastSources = saved.pastSources ?? [:]
         sourceVersions = saved.sourceVersions ?? [:]
+        halfway = saved.halfway ?? [:]
         // Which installers have a key kept; the keys themselves stay in the Keychain until a check runs.
         keyedPackages = Set(links.values.compactMap(\.package).filter(InstallerKeys.has))
     }
@@ -1786,7 +1924,8 @@ final class InventoryStore {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let saved = Saved(readings: readings, held: held, lastCheck: lastCheck, links: links,
                           pluginReadings: pluginReadings, pluginBaselines: pluginBaselines, codexPlugins: codexPlugins,
-                          keptLocal: keptLocal, moves: moves, pastSources: pastSources, sourceVersions: sourceVersions)
+                          keptLocal: keptLocal, moves: moves, pastSources: pastSources, sourceVersions: sourceVersions,
+                          halfway: halfway)
         try? JSONEncoder().encode(saved).write(to: url, options: .atomic)
     }
 

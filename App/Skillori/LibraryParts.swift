@@ -209,9 +209,12 @@ enum Assist {
         var titles: [String] = []
         for skill in receipt.installations where !titles.contains(skill.displayName) { titles.append(skill.displayName) }
         let one = titles.count == 1
+        // Only the installer's record was written: nothing an agent reads changed.
+        let detail = receipt.recordOnly ? "The installer’s record of \(one ? "it" : "them") is current again, at \(InventoryStore.stamp(receipt.at)). The files are as they were."
+            : "From \(receipt.source) at \(InventoryStore.stamp(receipt.at)). Start a new agent session to load \(one ? "it" : "them")."
         return Todo(id: id, app: nil,
                     title: one ? "Updated \(titles[0])" : "Updated \(titles.count) skills",
-                    detail: "From \(receipt.source) at \(InventoryStore.stamp(receipt.at)). Start a new agent session to load \(one ? "it" : "them").",
+                    detail: detail,
                     button: "✓ Updated", act: .open(.mine),
                     page: one ? receipt.installations.first.map { .skill($0.id) } : .mine,
                     done: true, command: receipt.showsOutput ? receipt.installations : nil)

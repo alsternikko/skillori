@@ -257,6 +257,11 @@ struct SkillPage: View {
                               text: "Moved from \(move.from) and updated at \(at). Start a new agent session to load it.",
                               command: receipt.showsOutput ? receipt.installations : nil)
             }
+            if receipt.recordOnly {
+                return Advice(tone: .new, title: "Record updated",
+                              text: "At \(at). The installer’s lock file names the source’s current version again. The files are as they were.",
+                              command: receipt.showsOutput ? receipt.installations : nil)
+            }
             return Advice(tone: .new, title: "Updated from \(receipt.source)",
                           text: "At \(at). Start a new agent session to load it.",
                           command: receipt.showsOutput ? receipt.installations : nil)
@@ -299,6 +304,22 @@ struct SkillPage: View {
         }
         let history = store.upstreamSource(for: installation)?.historyURL(subpath: store.sourceSubpath(for: installation))
         let web = store.upstreamSource(for: installation)?.webURL(subpath: store.sourceSubpath(for: installation))
+        // The files are the source's, but the installer's record of them is behind, so `npx skills`
+        // in Terminal still offers the update. Running it writes the same files and the record.
+        if isMine, status == .upToDate, store.lockIsBehind(installation) {
+            let runner = store.updater
+            let mine = runner.names.contains(installation.directoryName)
+            let running = runner.isRunning && mine
+            let failure: String? = if case .failed(let why) = store.currentRun, mine { why } else { nil }
+            return Advice(tone: .quiet, title: failure != nil ? "Could not update the record" : "The installer’s record is behind",
+                          text: failure.map { _ in "The installer didn’t finish. What it printed is below." }
+                              ?? "These files are the source’s current version, but the installer’s lock file names an older one, "
+                              + "so npx skills in Terminal still offers an update. Updating the record writes the same files and the lock file with them.",
+                          todo: Todo(id: "record", app: nil, title: "", detail: "",
+                                     button: running ? "Updating…" : failure != nil ? "▶ Try again" : "▶ Update the record",
+                                     act: .updateSkills([installation]), busy: runner.isRunning, prominent: true),
+                          command: running || failure != nil ? [installation] : nil)
+        }
         switch status {
         case .updateAvailable:
             let runner = store.updater
@@ -308,9 +329,16 @@ struct SkillPage: View {
             var extra: [(String, Bool, () -> Void)] = []
             if let history { extra.append(("See what changed", false, { NSWorkspace.shared.open(history) })) }
             extra.append(("Keep this version", false, { store.hold(installation) }))
+            let halfway = store.stoppedHalfway(installation)
             return Advice(tone: .new,
-                          title: failure != nil ? "Could not update" : "A newer version is at \(store.upstreamSource(for: installation)?.name ?? "its source")",
+                          title: failure != nil ? "Could not update"
+                              : halfway != nil ? "The last update stopped partway"
+                              : "A newer version is at \(store.upstreamSource(for: installation)?.name ?? "its source")",
                           text: failure.map { _ in "The installer didn’t finish. What it printed is below." }
+                              ?? halfway.map { mark in
+                                  "An update on \(mark.at.formatted(.dateTime.day().month(.abbreviated))) stopped while writing the source’s new files, "
+                                      + "so some are missing. Updating again finishes it."
+                              }
                               ?? store.recentFetch(of: installation).map { fetch in
                                   "The source changed after you \(fetch.updated ? "updated" : "installed") it on "
                                       + fetch.date.formatted(.dateTime.day().month(.abbreviated)) + ". Updating replaces this copy with the source’s."
