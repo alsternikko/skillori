@@ -127,11 +127,14 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// How an update run ended, when the reader was not looking at Skillori.
-    func runEnded(names: [String], phase: UpdateRunner.Phase) {
+    func runEnded(names: [String], phase: UpdateRunner.Phase, recordOnly: Bool = false) {
         guard isEnabled, let center, NSApp.keyWindow == nil else { return }
         let content = UNMutableNotificationContent()
         let what = names.count == 1 ? names[0] : "\(names.count) skills"
         switch phase {
+        case .succeeded where recordOnly:
+            content.title = "Record updated for \(what)"
+            content.body = "The installer’s lock file names the source’s current version again. The files are as they were."
         case .succeeded:
             content.title = "Updated \(what)"
             content.body = "The installer finished. Agents may need a new session to load the new version."

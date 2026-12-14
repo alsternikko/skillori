@@ -306,6 +306,7 @@ final class UpdateRunner {
         if await Shell.run(script: "command -v npx >/dev/null", timeout: 20, control: control) != 0 {
             interactive = true
             if await Shell.run(script: "command -v npx >/dev/null", interactive: true, timeout: 20, control: control) != 0 {
+                if control.wasStopped { ending = .stopped }
                 phase = .failed(control.wasStopped ? "Stopped." : "npx was not found. Updating needs Node. You can still copy the command.")
                 return 0
             }

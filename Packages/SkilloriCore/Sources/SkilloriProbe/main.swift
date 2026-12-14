@@ -106,7 +106,9 @@ for inst in inventory.installations {
     case .skillsLock(let source, _, _, _, let local):
         switch local {
         case .matchesBaseline: status = "npx skills · \(source) · matches baseline"
-        case .modified: status = "npx skills · \(source) · LOCAL CHANGES"
+        // Other than the lock file's version: changed here, or a later version from the source
+        // whose record the installer didn't write. --check-sources tells which.
+        case .modified: status = "npx skills · \(source) · differs from the lock file"
         case .hashFailed(let e): status = "npx skills · \(source) · hash failed: \(e)"
         }
         tally["Tracked (npx skills)", default: 0] += 1
@@ -130,8 +132,10 @@ for d in inventory.diagnostics { print("  ! \(d.message): \(d.path.replacingOccu
 
 if checkSources {
     var questions: [UpstreamQuestion] = []
+    var locals: [String: (baseline: String?, local: Provenance.LocalState)] = [:]
     for inst in inventory.installations {
-        guard case .skillsLock(let source, let url, let subpath, let baseline, _) = inst.provenance else { continue }
+        guard case .skillsLock(let source, let url, let subpath, let baseline, let local) = inst.provenance else { continue }
+        locals[inst.displayName] = (baseline, local)
         questions.append(UpstreamQuestion(key: inst.displayName,
                                           source: UpstreamSource(source: source, sourceURL: url, ref: inst.sourceRef, sourceType: inst.sourceType).map(SkillSource.github),
                                           subpath: subpath, baseline: baseline))
@@ -141,8 +145,17 @@ if checkSources {
     for question in questions.sorted(by: { $0.key < $1.key }) {
         let text: String
         switch answers[question.key] {
-        case .upToDate: text = "up to date"
-        case .updateAvailable(let hash): text = "UPDATE AVAILABLE · source now \(hash.prefix(7))"
+        case .upToDate:
+            if let known = locals[question.key], case .modified = known.local { text = "source unchanged · LOCAL CHANGES" }
+            else { text = "up to date" }
+        case .updateAvailable(let hash):
+            if let known = locals[question.key], case .modified = known.local,
+               known.local.sourceVersion(baseline: known.baseline, among: [hash]) == hash {
+                text = "files are the source's version \(hash.prefix(7)) · only the lock file is behind"
+            } else {
+                if let known = locals[question.key], case .modified = known.local { text = "UPDATE AVAILABLE · source now \(hash.prefix(7)) · LOCAL CHANGES" }
+                else { text = "UPDATE AVAILABLE · source now \(hash.prefix(7))" }
+            }
         case .cannotCheck(let reason): text = "CAN'T CHECK · \(reason.rawValue)"
         case nil: text = "no answer"
         }

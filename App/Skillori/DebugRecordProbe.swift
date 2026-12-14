@@ -138,6 +138,17 @@ enum DebugRecordProbe {
             check("again: up to date", store.status(for: done) == .upToDate, "\(store.status(for: done))")
             check("again: the mark is gone", store.halfway.isEmpty)
             check("again: the lock file names the files", lockHash(name) == real)
+
+            // The run log: the two real runs, newest last, with how they ended.
+            let logged = store.runs(of: done)
+            check("log: both runs kept", logged.count == 2, "\(logged.count)")
+            check("log: the record run says so", logged.last?.outcome == "wrote the installer’s record", logged.last?.outcome ?? "none")
+            check("log: the second run went well", logged.first?.outcome == "went well", logged.first?.outcome ?? "none")
+            check("log: the command is kept", logged.first?.command.contains("update \(name)") == true, logged.first?.command ?? "")
+            let saved = (try? String(contentsOf: InventoryStore.home.appendingPathComponent("skillori-sources.json"), encoding: .utf8)) ?? ""
+            check("log: saved", saved.contains("\"runs\""))
+            DebugSnapshots.render(InstallationDetail(installation: done, readAt: Date()).environment(store), size: CGSize(width: 1120, height: 1400),
+                                  to: out.appendingPathComponent("6-details.png"))
             picture("5-done")
             NSApp.terminate(nil)
         }

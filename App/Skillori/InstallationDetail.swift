@@ -447,9 +447,18 @@ struct InstallationDetail: View {
             if let move = store.move(of: installation) {
                 steps.append((stamp(move.at), "Moved from \(move.from) by you", true))
             }
+            // The installer's update and Skillori's own runs of it since the install, in order.
+            // Anything else that wrote its files, such as Terminal, left no record of its own.
+            var dated: [(Date, String)] = []
             if let updated = installation.updatedAt, updated != installation.installedAt {
-                steps.append((stamp(updated), "Updated by npx skills", true))
+                dated.append((updated, "Updated by npx skills"))
             }
+            let since = installation.installedAt ?? .distantPast
+            for run in store.runs(of: installation).filter({ $0.started >= since }).prefix(3) {
+                let left = run.partway.contains(installation.directoryName) ? ", left it partway" : ""
+                dated.append((run.started, "Skillori ran the update, \(run.outcome)\(left)"))
+            }
+            for (date, what) in dated.sorted(by: { $0.0 < $1.0 }) { steps.append((stamp(date), what, true)) }
             if let readAt {
                 switch local {
                 case .matchesBaseline: steps.append((stamp(readAt), "Read, matches baseline", true))

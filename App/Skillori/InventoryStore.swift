@@ -36,6 +36,23 @@ final class InventoryStore {
         let localHash: String
         let at: Date
     }
+    /// The latest update runs Skillori started, newest last, at most `keptRuns`. The installer
+    /// keeps no log, so this is how it can be told later whether Skillori or something else,
+    /// such as Terminal, wrote a skill's files.
+    private(set) var runs: [RunRecord] = []
+    static let keptRuns = 20
+    struct RunRecord: Codable, Equatable {
+        /// The skills' folder names.
+        let names: [String]
+        /// What ran, as it would be typed, without the reader's key.
+        let command: String
+        let started: Date
+        let ended: Date
+        /// How it ended, in a few words: "went well", "stopped by you", …
+        let outcome: String
+        /// Skills it left partway or with an empty folder.
+        var partway: [String] = []
+    }
     /// Sources the reader has pointed out for skills that came with no record, or whose recorded
     /// source is gone, by `sourceKey`.
     private(set) var links: [String: SourceLink] = [:]
@@ -546,6 +563,8 @@ final class InventoryStore {
     /// ended badly left.
     struct FilesBefore {
         let name: String
+        /// The folder's name, which runs go by.
+        var folder: String = ""
         let tree: String?
         /// The files were a version of the source then (or what an earlier stopped run left), so
         /// any other files afterwards are the installer's doing, not the reader's.
@@ -559,7 +578,7 @@ final class InventoryStore {
         for installation in installations {
             guard case .skillsLock = installation.provenance, link(for: installation) == nil else { continue }
             out[installation.canonicalPath] = FilesBefore(
-                name: installation.displayName, tree: localTree(of: installation),
+                name: installation.displayName, folder: installation.directoryName, tree: localTree(of: installation),
                 ofSource: sourceVersion(of: installation) != nil || stoppedHalfway(installation) != nil)
         }
         return out
@@ -568,9 +587,13 @@ final class InventoryStore {
     /// After an update that ended badly, says what the installer left, read from the files
     /// rather than guessed, and marks skills it left partway. The installer empties a skill's
     /// folder and then writes the new files, so a run that stopped leaves some of them missing.
-    func settleFailedRun(before: [String: FilesBefore]) {
-        guard case .failed = updater.phase, let ending = updater.ending else { return }
+    /// Returns the folders it left partway or emptied. `ending` is how the run ended, kept when
+    /// it did: another run may have begun while this Mac was read again.
+    @discardableResult
+    func settleFailedRun(before: [String: FilesBefore], ending: UpdateRunner.Ending? = nil, ended: Date? = nil) -> [String] {
+        guard let ending = ending ?? updater.ending else { return [] }
         var half: [String] = [], whole: [String] = [], unclear: [String] = [], behind = false, untouched = 0
+        var left: [String] = []
         var found = Set<String>()
         for installation in inventory?.installations ?? [] {
             guard let was = before[installation.canonicalPath] else { continue }
@@ -588,6 +611,7 @@ final class InventoryStore {
                 halfway[key] = nil
             } else if was.ofSource {
                 half.append(was.name)
+                left.append(was.folder)
                 halfway[key] = Halfway(localHash: now, at: Date())
             } else {
                 // The reader's own changes were there before: what the run made of them can't be told.
@@ -595,7 +619,9 @@ final class InventoryStore {
             }
         }
         // A folder the installer emptied and left without its SKILL.md is no skill any more.
-        let gone = before.filter { !found.contains($0.key) }.map(\.value.name).sorted()
+        let goneBefore = before.filter { !found.contains($0.key) }.map(\.value)
+        let gone = goneBefore.map(\.name).sorted()
+        left += goneBefore.map(\.folder)
         let reason = switch ending {
         case .timedOut: "Stopped after five minutes without finishing."
         case .stopped: "Stopped."
@@ -620,8 +646,10 @@ final class InventoryStore {
             said.append("No files were changed.")
         }
         let outcome = said.joined(separator: " ")
-        updater.restate(outcome.isEmpty ? reason : reason + " " + outcome)
+        // Said in place of the run's own words only while they are still this run's.
+        if ended == nil || updater.endedAt == ended { updater.restate(outcome.isEmpty ? reason : reason + " " + outcome) }
         save()
+        return left
     }
 
     /// Keeps the version a source answered with, so a copy of it still reads as the source's
@@ -899,6 +927,8 @@ final class InventoryStore {
         let names = installations.map(\.directoryName)
         guard !names.isEmpty, !updater.isRunning else { return }
         receipt = nil
+        let started = Date()
+        let command = updateCommandText(for: installations)
         let source = installations.first.flatMap { upstreamSource(for: $0)?.name } ?? "its source"
         let plan = updatePlan(for: installations, withKeys: true)
         // What each skill is to be brought to, so the result can tell when it no longer applies.
@@ -917,7 +947,10 @@ final class InventoryStore {
             let finished = await updater.run(names: names, commands: plan.map(\.arguments), targets: targets)
             finishAdoptions(plan.prefix(finished).flatMap(\.adoptions))
         }
-        Notifier.shared.runEnded(names: names, phase: updater.phase)
+        // How this run ended, before another can begin while this Mac is read again.
+        let phase = updater.phase
+        let ending = updater.ending
+        let ended = updater.endedAt ?? Date()
         expireRunResultsLater()
         if case .succeeded = updater.phase {
             showReceipt(Receipt(installations: installations, source: source, at: Date(), recordOnly: recordOnly))
@@ -927,14 +960,48 @@ final class InventoryStore {
         // line about all their skills when they had updated one.
         await rescan()
         runReadAt = Date()
-        settleFailedRun(before: before)
+        let partway: [String] = if case .failed = phase { settleFailedRun(before: before, ending: ending, ended: ended) } else { [] }
         // Only the record, unless the source moved on in the meantime and the installer brought new files.
-        if recordOnly, receipt?.recordOnly == true {
+        var onlyRecord = recordOnly
+        if recordOnly {
             let now = filesBefore((inventory?.installations ?? []).filter { before[$0.canonicalPath] != nil })
-            if before.contains(where: { now[$0.key]?.tree != $0.value.tree }) { receipt?.recordOnly = false }
+            if before.contains(where: { now[$0.key]?.tree != $0.value.tree }) { onlyRecord = false }
+            if receipt?.recordOnly == true, !onlyRecord { receipt?.recordOnly = false }
         }
+        // Told once the files are read again, so a run that ended badly says what it left.
+        // The run's own words, unless a newer run has begun since.
+        let told: UpdateRunner.Phase = if case .failed = phase, case .failed = updater.phase, updater.endedAt == ended { updater.phase } else { phase }
+        Notifier.shared.runEnded(names: names, phase: told, recordOnly: onlyRecord)
+        log(RunRecord(names: names, command: command, started: started, ended: ended,
+                      outcome: Self.runOutcome(phase, ending: ending, recordOnly: onlyRecord), partway: partway))
         let keys = Set((inventory?.installations ?? []).filter { names.contains($0.directoryName) }.compactMap { sourceKey(for: $0) })
         await checkSources(force: true, only: keys.isEmpty ? nil : keys)
+    }
+
+    /// How the latest run ended, in a few words, for the run log.
+    private static func runOutcome(_ phase: UpdateRunner.Phase, ending: UpdateRunner.Ending?, recordOnly: Bool) -> String {
+        switch phase {
+        case .succeeded: return recordOnly ? "wrote the installer’s record" : "went well"
+        case .failed:
+            switch ending {
+            case .timedOut: return "stopped after five minutes"
+            case .stopped: return "stopped by you"
+            case .exited(let code): return "the installer ended with code \(code)"
+            case nil: return "could not start"
+            }
+        case .idle, .running: return "did not end"
+        }
+    }
+
+    private func log(_ run: RunRecord) {
+        runs.append(run)
+        if runs.count > Self.keptRuns { runs.removeFirst(runs.count - Self.keptRuns) }
+        save()
+    }
+
+    /// The runs of this skill Skillori started, newest first.
+    func runs(of installation: Installation) -> [RunRecord] {
+        runs.filter { $0.names.contains(installation.directoryName) }.reversed()
     }
 
     /// The installer commands an update of these skills runs, as they would be typed.
@@ -1360,9 +1427,15 @@ final class InventoryStore {
     func recentFetch(of installation: Installation) -> (date: Date, updated: Bool)? {
         // The dates are the installer's, and say something only while its record is what the
         // skill is compared with: not once the reader has linked it to another source.
-        guard case .skillsLock = installation.provenance, link(for: installation) == nil,
-              case .updateAvailable = status(for: installation),
-              let date = installation.updatedAt ?? installation.installedAt,
+        guard case .skillsLock(_, _, _, let baseline, _) = installation.provenance, link(for: installation) == nil,
+              case .updateAvailable = status(for: installation) else { return nil }
+        // Files that are a later version than the one the lock file records were fetched after
+        // its dates: an update that didn't write its record. The files' own date says when.
+        if let version = sourceVersion(of: installation), version != baseline {
+            let date = Assist.modified(installation)
+            return Date().timeIntervalSince(date) < Self.recentFetchWindow ? (date, true) : nil
+        }
+        guard let date = installation.updatedAt ?? installation.installedAt,
               Date().timeIntervalSince(date) < Self.recentFetchWindow else { return nil }
         return (date, installation.updatedAt != nil && installation.updatedAt != installation.installedAt)
     }
@@ -1873,6 +1946,7 @@ final class InventoryStore {
         var pastSources: [String: PastSource]?
         var sourceVersions: [String: [String]]?
         var halfway: [String: Halfway]?
+        var runs: [RunRecord]?
     }
 
     private static var savedURL: URL? {
@@ -1915,6 +1989,7 @@ final class InventoryStore {
         pastSources = saved.pastSources ?? [:]
         sourceVersions = saved.sourceVersions ?? [:]
         halfway = saved.halfway ?? [:]
+        runs = saved.runs ?? []
         // Which installers have a key kept; the keys themselves stay in the Keychain until a check runs.
         keyedPackages = Set(links.values.compactMap(\.package).filter(InstallerKeys.has))
     }
@@ -1925,7 +2000,7 @@ final class InventoryStore {
         let saved = Saved(readings: readings, held: held, lastCheck: lastCheck, links: links,
                           pluginReadings: pluginReadings, pluginBaselines: pluginBaselines, codexPlugins: codexPlugins,
                           keptLocal: keptLocal, moves: moves, pastSources: pastSources, sourceVersions: sourceVersions,
-                          halfway: halfway)
+                          halfway: halfway, runs: runs)
         try? JSONEncoder().encode(saved).write(to: url, options: .atomic)
     }
 
