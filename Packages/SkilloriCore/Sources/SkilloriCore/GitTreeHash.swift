@@ -41,6 +41,20 @@ public enum GitTreeHash {
             guard let id else { return false }
             return id == treeID || GitTreeHash.hasLineEndingTree(id, in: entries)
         }
+
+        /// `matches(id)`, and when the folder isn't `id`, the tree ids it has with CRLFs read as
+        /// LF, found in the same walk. The walk stops at `id`, so a match costs what `matches` does.
+        public func match(_ id: String?) -> (matches: Bool, lineEndingTreeIDs: [String]) {
+            if let id, id == treeID { return (true, []) }
+            var ids: [String] = []
+            var found = false
+            GitTreeHash.eachLineEndingTree(of: entries) { tree in
+                found = tree == id
+                if !found { ids.append(tree) }
+                return found
+            }
+            return found ? (true, []) : (false, ids)
+        }
     }
 
     public enum HashError: Error, Sendable {

@@ -489,21 +489,27 @@ final class InventoryStore {
     /// The version of its source an installer-recorded skill's files are, if they are one Skillori
     /// knows of: the baseline in the lock file, the version the source has now, or one it answered
     /// with before. Nil for files changed on this Mac, and for a skill with no lock record.
+    ///
+    /// Files that differ from the baseline count as the source's only while the source has another
+    /// version than the baseline: an update then brings the source's version over them and takes
+    /// nothing of the reader's. When the source is the baseline again, the installer sees nothing
+    /// to update, so other files there are, as far as Skillori can tell, changed here.
     func sourceVersion(of installation: Installation) -> String? {
         guard case .skillsLock(_, _, _, let baseline, let local) = installation.provenance,
               link(for: installation) == nil else { return nil }
-        let key = sourceKey(for: installation)
-        var versions = key.flatMap { sourceVersions[$0] } ?? []
-        if case .updateAvailable(let upstream)? = reading(for: installation)?.state { versions.append(upstream) }
+        if case .matchesBaseline = local { return baseline }
+        guard case .updateAvailable(let upstream)? = reading(for: installation)?.state, upstream != baseline else { return nil }
+        let versions = (sourceKey(for: installation).flatMap { sourceVersions[$0] } ?? []) + [upstream]
         return local.sourceVersion(baseline: baseline, among: versions.reversed())
     }
 
-    /// The installer wrote a newer version of the source's files than its lock file records:
-    /// an update that stopped between the two. Nothing for the reader to do; the next update
-    /// writes the record.
+    /// The installer wrote the source's current files but its lock file still records an older
+    /// version: an update that stopped between the two. Nothing for the reader to do; the next
+    /// update writes the record.
     func lockIsBehind(_ installation: Installation) -> Bool {
-        guard case .skillsLock(_, _, _, _, .modified) = installation.provenance else { return false }
-        return sourceVersion(of: installation) != nil
+        guard case .skillsLock(_, _, _, _, .modified) = installation.provenance,
+              case .updateAvailable(let upstream)? = reading(for: installation)?.state else { return false }
+        return sourceVersion(of: installation) == upstream
     }
 
     /// Keeps the version a source answered with, so a copy of it still reads as the source's
@@ -1108,6 +1114,7 @@ final class InventoryStore {
         let present = Set(current.installations.compactMap { sourceKey(for: $0) })
         next = next.filter { asked.contains($0.key) || present.contains($0.key) || !scanWasComplete }
         readings = next
+        sourceVersions = sourceVersions.filter { next[$0.key] != nil }
         if only == nil {
             unanswered = failed
             lastProblem = problem

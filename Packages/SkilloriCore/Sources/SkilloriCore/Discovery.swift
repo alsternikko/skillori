@@ -383,8 +383,9 @@ public struct DiscoveryEngine: Sendable {
                 // A checkout can write a file with CRLF that the source keeps with LF
                 // (`*.cmd text eol=crlf`); that is the same file, not a change made here.
                 let hashed = try GitTreeHash.hashDirectory(at: dir)
-                local = hashed.matches(entry.skillFolderHash) ? .matchesBaseline
-                    : .modified(localHash: hashed.treeID, sameAs: hashed.lineEndingTreeIDs)
+                let match = hashed.match(entry.skillFolderHash)
+                local = match.matches ? .matchesBaseline
+                    : .modified(localHash: hashed.treeID, sameAs: match.lineEndingTreeIDs)
             } catch {
                 local = .hashFailed(String(describing: error))
             }

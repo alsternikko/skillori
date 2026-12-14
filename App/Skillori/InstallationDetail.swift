@@ -219,7 +219,8 @@ struct InstallationDetail: View {
                     case .modified(let hash, _):
                         if let version = store.sourceVersion(of: installation) {
                             // Written by an update that never got to record it in the lock file.
-                            value("source version " + String(version.prefix(8)), faint: "lock file not updated")
+                            value("source version " + String(version.prefix(8)),
+                                  faint: store.lockIsBehind(installation) ? "lock file not updated" : "an earlier one")
                         } else {
                             value("changed", faint: String(hash.prefix(8)))
                         }
@@ -453,9 +454,10 @@ struct InstallationDetail: View {
                 switch local {
                 case .matchesBaseline: steps.append((stamp(readAt), "Read, matches baseline", true))
                 case .modified:
-                    steps.append((stamp(readAt), store.lockIsBehind(installation)
-                                  ? "Read, a newer version from the source than the lock file says"
-                                  : "Read, changed since install", true))
+                    let what = store.lockIsBehind(installation) ? "Read, the source's current version, which the lock file doesn't record"
+                        : store.sourceVersion(of: installation) != nil ? "Read, an earlier version from the source"
+                        : "Read, changed since install"
+                    steps.append((stamp(readAt), what, true))
                 case .hashFailed: steps.append((stamp(readAt), "Read, could not be checked", true))
                 }
             }
