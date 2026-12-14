@@ -216,14 +216,21 @@ struct InstallationDetail: View {
                 PlateRow("Local copy") {
                     switch local {
                     case .matchesBaseline: value("matches baseline")
-                    case .modified(let hash): value("changed", faint: String(hash.prefix(8)))
+                    case .modified(let hash, _):
+                        if let version = store.sourceVersion(of: installation) {
+                            // Written by an update that never got to record it in the lock file.
+                            value("source version " + String(version.prefix(8)), faint: "lock file not updated")
+                        } else {
+                            value("changed", faint: String(hash.prefix(8)))
+                        }
                     case .hashFailed: value("could not be checked")
                     }
                 }
                 PlateRow("Source now") {
                     switch store.reading(for: installation)?.state {
                     case .upToDate: value("same as installed")
-                    case .updateAvailable(let upstream): value(String(upstream.prefix(8)), faint: "changed")
+                    case .updateAvailable(let upstream):
+                        value(String(upstream.prefix(8)), faint: upstream == store.sourceVersion(of: installation) ? "same as this copy" : "changed")
                     case .cannotCheck(let reason): value(reason.short, muted: true)
                     case nil: value(store.checksEnabled ? "not asked yet" : "checks are off", muted: true)
                     }
@@ -445,7 +452,10 @@ struct InstallationDetail: View {
             if let readAt {
                 switch local {
                 case .matchesBaseline: steps.append((stamp(readAt), "Read, matches baseline", true))
-                case .modified: steps.append((stamp(readAt), "Read, changed since install", true))
+                case .modified:
+                    steps.append((stamp(readAt), store.lockIsBehind(installation)
+                                  ? "Read, a newer version from the source than the lock file says"
+                                  : "Read, changed since install", true))
                 case .hashFailed: steps.append((stamp(readAt), "Read, could not be checked", true))
                 }
             }

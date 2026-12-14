@@ -24,6 +24,10 @@ final class InventoryStore {
     private(set) var readings: [String: UpstreamReading] = [:]
     /// Skills the reader keeps on their installed version, and since when.
     private(set) var held: [String: Date] = [:]
+    /// The versions each source has answered with since the installer's baseline, newest last,
+    /// by `sourceKey`. A copy that is one of them is the source's, even when the lock file was
+    /// left on an older one (see `sourceVersion(of:)`).
+    private(set) var sourceVersions: [String: [String]] = [:]
     /// Sources the reader has pointed out for skills that came with no record, or whose recorded
     /// source is gone, by `sourceKey`.
     private(set) var links: [String: SourceLink] = [:]
@@ -155,7 +159,7 @@ final class InventoryStore {
         InstallerKeys.remove(for: installer.package)
         keyedPackages.remove(installer.package)
         installerProblems[installer.package] = nil
-        for key in keysLinked(to: installer.package) { readings[key] = nil; held[key] = nil }
+        for key in keysLinked(to: installer.package) { readings[key] = nil; held[key] = nil; sourceVersions[key] = nil }
         save()
     }
 
@@ -482,6 +486,39 @@ final class InventoryStore {
         sourceKey(for: installation).flatMap { readings[$0] }
     }
 
+    /// The version of its source an installer-recorded skill's files are, if they are one Skillori
+    /// knows of: the baseline in the lock file, the version the source has now, or one it answered
+    /// with before. Nil for files changed on this Mac, and for a skill with no lock record.
+    func sourceVersion(of installation: Installation) -> String? {
+        guard case .skillsLock(_, _, _, let baseline, let local) = installation.provenance,
+              link(for: installation) == nil else { return nil }
+        let key = sourceKey(for: installation)
+        var versions = key.flatMap { sourceVersions[$0] } ?? []
+        if case .updateAvailable(let upstream)? = reading(for: installation)?.state { versions.append(upstream) }
+        return local.sourceVersion(baseline: baseline, among: versions.reversed())
+    }
+
+    /// The installer wrote a newer version of the source's files than its lock file records:
+    /// an update that stopped between the two. Nothing for the reader to do; the next update
+    /// writes the record.
+    func lockIsBehind(_ installation: Installation) -> Bool {
+        guard case .skillsLock(_, _, _, _, .modified) = installation.provenance else { return false }
+        return sourceVersion(of: installation) != nil
+    }
+
+    /// Keeps the version a source answered with, so a copy of it still reads as the source's
+    /// once the source has moved on again.
+    private func remember(sourceVersion upstream: String, for key: String) {
+        var versions = sourceVersions[key, default: []]
+        guard versions.last != upstream else { return }
+        versions.removeAll { $0 == upstream }
+        versions.append(upstream)
+        sourceVersions[key] = Array(versions.suffix(Self.rememberedSourceVersions))
+    }
+
+    /// How many of a source's versions are kept per skill.
+    static let rememberedSourceVersions = 12
+
     /// What a gone source said along with its answer, such as where its installer moved to.
     func notice(for installation: Installation) -> SourceNotice? {
         guard let reading = reading(for: installation), case .cannotCheck(.notFound) = reading.state else { return nil }
@@ -539,14 +576,17 @@ final class InventoryStore {
         case .skillsLock(_, _, _, let baseline, let local):
             if case .hashFailed = local { return .checkFailed }
             var state = reading(for: installation)?.state
+            // The files are a version the source has had. Usually the baseline; a later one when
+            // an update wrote the files but not the lock file, which then is all that is behind.
+            let version = sourceVersion(of: installation)
             // Updated since the source was asked, for instance in Terminal: the installed
             // baseline is now what the source had, so there is nothing new to fetch.
-            if case .updateAvailable(let upstream) = state, upstream == baseline { state = .upToDate }
+            if case .updateAvailable(let upstream) = state, upstream == baseline || upstream == version { state = .upToDate }
             if isHeld(installation) {
                 if case .updateAvailable = state { return .heldBack(sourceMoved: true) }
                 return .heldBack(sourceMoved: false)
             }
-            if case .modified = local { return .changedHere }
+            if case .modified = local, version == nil { return .changedHere }
             switch state {
             case .updateAvailable(let upstream): return .updateAvailable(upstream: upstream)
             case .upToDate: return .upToDate
@@ -893,6 +933,7 @@ final class InventoryStore {
                 links[key] = nil
                 readings[key] = nil
                 held[key] = nil
+                sourceVersions[key] = nil
                 if let from = adoption.recorded[key], from != adoption.plan.source.name {
                     moves[key] = Move(from: from, to: adoption.plan.source.name, at: Date())
                 }
@@ -1050,6 +1091,7 @@ final class InventoryStore {
                 answered = true
                 heard.insert(question.key)
                 next[question.key] = UpstreamReading(state: state, checkedAt: now, notice: answer.notice)
+                if case .updateAvailable(let upstream) = state { remember(sourceVersion: upstream, for: question.key) }
             }
         }
         // Installers run with the reader's key answer for their skills by being run.
@@ -1403,6 +1445,7 @@ final class InventoryStore {
                                 subpath: "", linkedAt: Date(), localHash: nil)
         readings[key] = nil
         held[key] = nil
+        sourceVersions[key] = nil
         pastSources[key] = nil
         save()
         if InstallerKeys.has(info.package) { keyedPackages.insert(info.package) }
@@ -1662,6 +1705,7 @@ final class InventoryStore {
         links[key] = nil
         readings[key] = nil
         held[key] = nil
+        sourceVersions[key] = nil
         // A key no linked skill uses any more is not kept.
         if let package, !links.values.contains(where: { $0.package == package }) {
             if keepsState { InstallerKeys.remove(for: package) }
@@ -1684,6 +1728,7 @@ final class InventoryStore {
         var keptLocal: [String: Date]?
         var moves: [String: Move]?
         var pastSources: [String: PastSource]?
+        var sourceVersions: [String: [String]]?
     }
 
     private static var savedURL: URL? {
@@ -1724,6 +1769,7 @@ final class InventoryStore {
         keptLocal = saved.keptLocal ?? [:]
         moves = saved.moves ?? [:]
         pastSources = saved.pastSources ?? [:]
+        sourceVersions = saved.sourceVersions ?? [:]
         // Which installers have a key kept; the keys themselves stay in the Keychain until a check runs.
         keyedPackages = Set(links.values.compactMap(\.package).filter(InstallerKeys.has))
     }
@@ -1733,7 +1779,7 @@ final class InventoryStore {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let saved = Saved(readings: readings, held: held, lastCheck: lastCheck, links: links,
                           pluginReadings: pluginReadings, pluginBaselines: pluginBaselines, codexPlugins: codexPlugins,
-                          keptLocal: keptLocal, moves: moves, pastSources: pastSources)
+                          keptLocal: keptLocal, moves: moves, pastSources: pastSources, sourceVersions: sourceVersions)
         try? JSONEncoder().encode(saved).write(to: url, options: .atomic)
     }
 
@@ -1841,8 +1887,9 @@ final class InventoryStore {
     var unsourced: [Installation] { own.filter { $0.provenance == .unknown && link(for: $0) == nil } }
     var unknownCount: Int { unsourced.count }
     var managedCount: Int { count { if case .managed = $0 { true } else { false } } }
+    /// Skills whose files were changed on this Mac: not the source's newer files under an old record.
     var localChangeCount: Int {
-        count { if case .skillsLock(_, _, _, _, .modified) = $0 { true } else { false } }
+        (inventory?.installations ?? []).filter { status(for: $0) == .changedHere }.count
     }
 
     private func count(where predicate: (Provenance) -> Bool) -> Int {

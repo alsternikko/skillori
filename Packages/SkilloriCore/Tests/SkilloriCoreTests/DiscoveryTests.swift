@@ -114,6 +114,53 @@ import Testing
         }
     }
 
+    /// An update that wrote the source's newer files but not the lock file: the copy differs
+    /// from the baseline, and is the source's version all the same.
+    @Test func newerSourceFilesWithAnOldLockAreTheSourcesVersion() throws {
+        let home = try makeHome()
+        defer { home.remove() }
+        let skillDir = home.root.appendingPathComponent(".agents/skills/animate")
+        let baseline = try referenceTreeHash(of: skillDir)
+        try writeLock(home, hash: baseline)
+        try home.file(".agents/skills/animate/SKILL.md", "---\nname: animate\ndescription: newer at the source\n---\n")
+        let newer = try referenceTreeHash(of: skillDir)
+
+        let animate = DiscoveryEngine(home: home.root).scan().installations.first { $0.displayName == "animate" }
+        guard case .skillsLock(_, _, _, _, let local)? = animate?.provenance else {
+            Issue.record("Expected skills lock provenance, got \(String(describing: animate?.provenance))")
+            return
+        }
+        guard case .modified(let localHash, _) = local else {
+            Issue.record("Expected modified, got \(local)")
+            return
+        }
+        #expect(localHash == newer)
+        #expect(local.sourceVersion(baseline: baseline, among: ["0000000000000000000000000000000000000000", newer]) == newer)
+        // Not a version the source is known to have had: changed here.
+        #expect(local.sourceVersion(baseline: baseline, among: [baseline]) == nil)
+        #expect(Provenance.LocalState.matchesBaseline.sourceVersion(baseline: baseline, among: []) == baseline)
+    }
+
+    /// A newer source version written with CRLF where the source keeps LF is still that version.
+    @Test func newerSourceFilesWithCRLFAreTheSourcesVersion() throws {
+        let home = try makeHome()
+        defer { home.remove() }
+        let skillDir = home.root.appendingPathComponent(".agents/skills/animate")
+        try writeLock(home, hash: try referenceTreeHash(of: skillDir))
+        try home.file(".agents/skills/animate/scripts/run.cmd", "@echo off\nsetlocal\n")
+        let newer = try referenceTreeHash(of: skillDir)
+        try home.file(".agents/skills/animate/scripts/run.cmd", "@echo off\r\nsetlocal\r\n")
+
+        let animate = DiscoveryEngine(home: home.root).scan().installations.first { $0.displayName == "animate" }
+        guard case .skillsLock(_, _, _, _, let local)? = animate?.provenance,
+              case .modified(let localHash, _) = local else {
+            Issue.record("Expected modified, got \(String(describing: animate?.provenance))")
+            return
+        }
+        #expect(localHash != newer)
+        #expect(local.sourceVersion(baseline: nil, among: [newer]) == newer)
+    }
+
     @Test func lineEndingsAloneAreNoLocalChange() throws {
         let home = try makeHome()
         defer { home.remove() }

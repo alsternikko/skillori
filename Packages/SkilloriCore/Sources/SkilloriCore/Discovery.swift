@@ -13,8 +13,26 @@ public struct AgentBinding: Sendable, Hashable {
 public enum Provenance: Sendable, Equatable {
     public enum LocalState: Sendable, Equatable {
         case matchesBaseline
-        case modified(localHash: String)
+        /// The files differ from the installer's baseline. `sameAs` are the other ids the folder
+        /// has with its CRLFs read as LF (see `GitTreeHash.Result.lineEndingTreeIDs`).
+        case modified(localHash: String, sameAs: [String] = [])
         case hashFailed(String)
+
+        /// The version of the source this copy is: the baseline when it matches it, otherwise the
+        /// first of `versions` its files are, as written or with CRLFs read as LF. Nil for a copy
+        /// that is none of them, which is one changed on this Mac.
+        ///
+        /// An update can write a newer version of the files without recording it in the lock
+        /// file, for instance when it is stopped between the two. Those files are the source's,
+        /// not changes made here; `versions` are the ids the source is known to have had.
+        public func sourceVersion(baseline: String?, among versions: [String]) -> String? {
+            switch self {
+            case .matchesBaseline: return baseline
+            case .hashFailed: return nil
+            case .modified(let localHash, let sameAs):
+                return versions.first { $0 == localHash || sameAs.contains($0) }
+            }
+        }
     }
 
     /// Recorded by `npx skills` in its lock file, with a baseline content hash.
@@ -365,7 +383,8 @@ public struct DiscoveryEngine: Sendable {
                 // A checkout can write a file with CRLF that the source keeps with LF
                 // (`*.cmd text eol=crlf`); that is the same file, not a change made here.
                 let hashed = try GitTreeHash.hashDirectory(at: dir)
-                local = hashed.matches(entry.skillFolderHash) ? .matchesBaseline : .modified(localHash: hashed.treeID)
+                local = hashed.matches(entry.skillFolderHash) ? .matchesBaseline
+                    : .modified(localHash: hashed.treeID, sameAs: hashed.lineEndingTreeIDs)
             } catch {
                 local = .hashFailed(String(describing: error))
             }
