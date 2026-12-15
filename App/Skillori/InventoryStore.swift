@@ -541,6 +541,20 @@ final class InventoryStore {
         return sourceVersion(of: installation) == upstream
     }
 
+    /// How the installer brings the source's files over a copy it wrote itself under a record of
+    /// a newer version (see `Installation.installerWroteOtherFiles`): `add` from the skill's folder
+    /// in the source, for the agents that read it now. Its `update` can't: the record already
+    /// names the source's version, so it finds nothing to do. Nil for anything else, and when
+    /// `add` would leave a copy behind under another folder name.
+    func olderCopy(of installation: Installation) -> Adoption? {
+        guard installation.installerWroteOtherFiles, link(for: installation) == nil, !isKeptLocal(installation),
+              sourceVersion(of: installation) == nil, stoppedHalfway(installation) == nil,
+              case .github(let source)? = upstreamSource(for: installation),
+              let adoption = adoption(of: [installation], from: source, subpath: sourceSubpath(for: installation)),
+              adoption.plan.leftovers.isEmpty else { return nil }
+        return adoption.plan
+    }
+
     /// The git tree id of an installer-recorded skill's files, as this Mac was last read.
     func localTree(of installation: Installation) -> String? {
         guard case .skillsLock(_, _, _, let baseline, let local) = installation.provenance else { return nil }
@@ -579,7 +593,8 @@ final class InventoryStore {
             guard case .skillsLock = installation.provenance, link(for: installation) == nil else { continue }
             out[installation.canonicalPath] = FilesBefore(
                 name: installation.displayName, folder: installation.directoryName, tree: localTree(of: installation),
-                ofSource: sourceVersion(of: installation) != nil || stoppedHalfway(installation) != nil)
+                ofSource: sourceVersion(of: installation) != nil || stoppedHalfway(installation) != nil
+                    || olderCopy(of: installation) != nil)
         }
         return out
     }
@@ -736,6 +751,11 @@ final class InventoryStore {
                 // Part new and part old after an update that stopped: running it again finishes it.
                 if stoppedHalfway(installation) != nil, case .updateAvailable(let upstream)? = state {
                     return .updateAvailable(upstream: upstream)
+                }
+                // An older copy the installer wrote under a newer record: the source's version is still to come.
+                if olderCopy(of: installation) != nil {
+                    if case .updateAvailable(let upstream)? = state { return .updateAvailable(upstream: upstream) }
+                    if let baseline { return .updateAvailable(upstream: baseline) }
                 }
                 return .changedHere
             }
@@ -1068,10 +1088,21 @@ final class InventoryStore {
                                         shown: installer.command))
             }
         }
+        // An older copy the installer wrote under a newer record gets `add` from its source: `update` sees nothing to do.
+        let olderCopies = installations.compactMap { installation in olderCopy(of: installation).map { (installation.id, $0) } }
         // A recorded skill linked to a new home is moved there with `add`, not updated from the old one.
-        let recorded = installations.filter { if case .skillsLock = $0.provenance { link(for: $0) == nil } else { false } }.map(\.directoryName)
+        let recorded = installations.filter { installation in
+            guard case .skillsLock = installation.provenance, link(for: installation) == nil else { return false }
+            return !olderCopies.contains { $0.0 == installation.id }
+        }.map(\.directoryName)
         if !recorded.isEmpty, recorded.allSatisfy(UpdateRunner.isSafeName) {
             steps.append(UpdateStep(arguments: UpdateRunner.arguments(for: recorded), adoptions: []))
+        }
+        for command in Adoption.commands(for: olderCopies.map(\.1), package: UpdateRunner.installerPackage) {
+            // Shown with what keeps it to the source, so the line does the same in Terminal.
+            let shown = (UpdateRunner.installerEnvironment.map { "\($0.key)=\($0.value)" } + ["npx"] + command.arguments.dropFirst())
+                .joined(separator: " ")
+            steps.append(UpdateStep(arguments: command.arguments, adoptions: [], shown: shown))
         }
         var adoptions: [LinkedAdoption] = []
         for installation in installations where link(for: installation) != nil {

@@ -330,15 +330,19 @@ struct SkillPage: View {
             if let history { extra.append(("See what changed", false, { NSWorkspace.shared.open(history) })) }
             extra.append(("Keep this version", false, { store.hold(installation) }))
             let halfway = store.stoppedHalfway(installation)
+            let olderCopy = store.olderCopy(of: installation) != nil
             return Advice(tone: .new,
                           title: failure != nil ? "Could not update"
                               : halfway != nil ? "The last update stopped partway"
+                              : olderCopy ? "The last update brought an older copy"
                               : "A newer version is at \(store.upstreamSource(for: installation)?.name ?? "its source")",
                           text: failure.map { _ in "The installer didn’t finish. What it printed is below." }
                               ?? halfway.map { mark in
                                   "An update on \(mark.at.formatted(.dateTime.day().month(.abbreviated))) stopped while writing the source’s new files, "
                                       + "so some are missing. Updating again finishes it."
                               }
+                              ?? (olderCopy ? "The installer recorded the source’s newest version but wrote files from a copy that hadn’t caught up. "
+                                  + "You haven’t changed anything. Updating fetches the files from the source itself." : nil)
                               ?? store.recentFetch(of: installation).map { fetch in
                                   "The source changed after you \(fetch.updated ? "updated" : "installed") it on "
                                       + fetch.date.formatted(.dateTime.day().month(.abbreviated)) + ". Updating replaces this copy with the source’s."

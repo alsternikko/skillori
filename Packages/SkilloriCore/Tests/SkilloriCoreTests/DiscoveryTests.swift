@@ -323,6 +323,42 @@ import Testing
         #expect(inventory.roots.contains { $0.path.hasSuffix("/.claude/skills") && $0.state == .found })
     }
 
+    /// `npx skills` 1.7.6 recorded GitHub's version of find-skills over skills.sh's older copy of
+    /// its files (2026-12-15). Files written in the run that wrote the record, and not touched
+    /// since, are the installer's, even when they are not the version it recorded.
+    @Test func filesTheInstallerWroteWithItsRecordAreNotChangesMadeHere() throws {
+        let home = try TempTree()
+        defer { home.remove() }
+        try home.skill(".agents/skills/animate", name: "animate", extra: ["scripts/x.sh": "echo\n"])
+        try home.file(".agents/.skill-lock.json", """
+        {"version":3,"skills":{"animate":{"source":"emilkowalski/skills","sourceType":"github",
+        "skillPath":"skills/animate/SKILL.md","skillFolderHash":"0000000000000000000000000000000000000000",
+        "installedAt":"2026-10-16T06:22:43.511Z","updatedAt":"2026-11-11T10:05:12.461Z"}}}
+        """)
+        let folder = home.root.appendingPathComponent(".agents/skills/animate")
+        let recorded = try #require(ISO8601DateFormatter().date(from: "2026-11-11T10:05:12Z"))
+        func touch(_ path: String, _ date: Date) throws {
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: folder.appendingPathComponent(path).path)
+        }
+        func animate() -> Installation? { DiscoveryEngine(home: home.root).scan().installations.first { $0.displayName == "animate" } }
+
+        // Written in the seconds before the record, as the installer does.
+        try touch("SKILL.md", recorded.addingTimeInterval(-1))
+        try touch("scripts/x.sh", recorded.addingTimeInterval(-2))
+        // Finder's notes don't count.
+        try home.file(".agents/skills/animate/.DS_Store", "x")
+        #expect(animate()?.filesWritten != nil)
+        #expect(animate()?.installerWroteOtherFiles == true)
+
+        // A file edited after the record is a change made here.
+        try touch("SKILL.md", recorded.addingTimeInterval(600))
+        #expect(animate()?.installerWroteOtherFiles == false)
+
+        // So is a folder the installer wrote long before its latest record.
+        try touch("SKILL.md", recorded.addingTimeInterval(-86_400))
+        #expect(animate()?.installerWroteOtherFiles == false)
+    }
+
     @Test func lockFileKeysOnlyNameOneFolder() throws {
         let home = try TempTree()
         defer { home.remove() }

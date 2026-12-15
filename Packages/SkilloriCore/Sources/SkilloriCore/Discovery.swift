@@ -54,6 +54,9 @@ public struct Installation: Sendable, Identifiable {
     public var installedAt: Date? = nil
     /// When the installer last changed it, if it left a record.
     public var updatedAt: Date? = nil
+    /// When the oldest and the newest of its files were last written. Read only for a skill the
+    /// installer recorded whose files differ from its record (see `installerWroteOtherFiles`).
+    public var filesWritten: ClosedRange<Date>? = nil
     /// The branch or tag the installer recorded, if any. Nil means the source's default branch.
     public var sourceRef: String? = nil
     /// The kind of source the installer recorded (`github`, `gitlab`, `local`, …), if any.
@@ -66,6 +69,27 @@ public struct Installation: Sendable, Identifiable {
 
     public var displayName: String { frontmatter.name ?? directoryName }
     public var agents: [Agent] { Array(Set(bindings.flatMap(\.agents))).sorted() }
+
+    /// The installer wrote these files itself, in the run that wrote its record, yet they are not
+    /// the version it recorded. Nobody has touched them since: every file was written in the
+    /// minutes before the record, and none after it.
+    ///
+    /// Seen with `npx skills` 1.7.6 on 2026-12-15: for some owners (vercel-labs among them) it
+    /// takes the files from skills.sh's copy of the repository but the version from GitHub, and
+    /// skills.sh had not caught up with the source's latest change. The record then names the
+    /// new version over the old files, and its `update` sees nothing left to do.
+    public var installerWroteOtherFiles: Bool {
+        guard case .skillsLock(_, _, _, _, .modified) = provenance,
+              let recorded = updatedAt ?? installedAt, let written = filesWritten else { return false }
+        return written.lowerBound >= recorded.addingTimeInterval(-Self.installerRunWindow)
+            && written.upperBound <= recorded.addingTimeInterval(Self.recordSlack)
+    }
+
+    /// How long before its record the installer may have written a skill's files. It writes the
+    /// record right after each skill's files; a run of many skills takes a while, not this long.
+    public static let installerRunWindow: TimeInterval = 300
+    /// The record's time is the installer's clock in milliseconds; the files' are the file system's.
+    public static let recordSlack: TimeInterval = 2
 }
 
 public struct RootReport: Sendable, Identifiable {
@@ -394,6 +418,7 @@ public struct DiscoveryEngine: Sendable {
                                                   baselineHash: entry.skillFolderHash, local: local)
             installation.installedAt = entry.installedAt.flatMap(Self.parseDate)
             installation.updatedAt = entry.updatedAt.flatMap(Self.parseDate)
+            if case .modified = local { installation.filesWritten = Self.filesWritten(in: dir) }
             installation.sourceRef = entry.ref
             installation.sourceType = entry.sourceType
             builder.installations[key] = installation
@@ -440,6 +465,31 @@ public struct DiscoveryEngine: Sendable {
             installation.plugin = match.1
             builder.installations[key] = installation
         }
+    }
+
+    /// When the oldest and the newest file in a skill folder were last written, links and the
+    /// names the hash leaves out (`.DS_Store`, which Finder writes whenever) not counted.
+    static func filesWritten(in folder: URL) -> ClosedRange<Date>? {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
+        guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys) else { return nil }
+        var oldest: Date?
+        var newest: Date?
+        var count = 0
+        for case let url as URL in walk {
+            if GitTreeHash.ignoredNames.contains(url.lastPathComponent) {
+                walk.skipDescendants()
+                continue
+            }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
+                  let date = values.contentModificationDate else { continue }
+            oldest = min(oldest ?? date, date)
+            newest = max(newest ?? date, date)
+            count += 1
+            // A skill is a handful of files; a folder this big says nothing about one run.
+            if count > 2_000 { return nil }
+        }
+        guard let oldest, let newest else { return nil }
+        return oldest...newest
     }
 
     private static func parseDate(_ text: String) -> Date? {

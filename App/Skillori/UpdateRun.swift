@@ -88,7 +88,7 @@ struct UTF8Chunks {
 enum Shell {
     /// `script` is fixed text from this app. `arguments` become `$1…` in it.
     static func run(script: String, arguments: [String] = [], interactive: Bool = false, timeout: TimeInterval = 180,
-                    directory: URL? = nil, control: ShellControl = ShellControl(),
+                    directory: URL? = nil, control: ShellControl = ShellControl(), environment extra: [String: String] = [:],
                     onOutput: @escaping @Sendable (String) -> Void = { _ in }) async -> Int32 {
         await withCheckedContinuation { continuation in
             let process = Process()
@@ -100,6 +100,7 @@ enum Shell {
             var environment = ProcessInfo.processInfo.environment
             environment["NO_COLOR"] = "1"
             environment["FORCE_COLOR"] = "0"
+            environment.merge(extra) { _, new in new }
             process.environment = environment
             let pipe = Pipe()
             process.standardOutput = pipe
@@ -253,6 +254,14 @@ final class UpdateRunner {
     nonisolated static let installerVersion = "1.7.6"
     nonisolated static var installerPackage: String { "skills@\(installerVersion)" }
 
+    /// Keeps the installer to the source itself. For some owners (vercel, vercel-labs, heygen-com,
+    /// remotion-dev) `npx skills` 1.7.6 fetches a skill's files from skills.sh's copy of the
+    /// repository, but records the version GitHub has. When skills.sh is behind, the record
+    /// names the new version over the old files (find-skills, 2026-12-15). An address the
+    /// installer can't fetch from makes it fall back to cloning the repository, as it does for
+    /// everyone else; the scheme fails at once, and nothing goes over the network for it.
+    nonisolated static let installerEnvironment = ["SKILLS_DOWNLOAD_URL": "skillori-none:"]
+
     /// What is run, as it would be typed. `--yes` and `-y` keep it from asking questions;
     /// `-g` keeps it to the skills installed for every project, which are the ones Skillori tracks.
     nonisolated static func arguments(for names: [String]) -> [String] {
@@ -315,7 +324,8 @@ final class UpdateRunner {
         for arguments in commands {
             // A first run downloads the installer, which can take a while on a slow line.
             let status = await Shell.run(script: "exec npx \"$@\"", arguments: arguments,
-                                         interactive: interactive, timeout: 300, control: control) { [weak self] text in
+                                         interactive: interactive, timeout: 300, control: control,
+                                         environment: Self.installerEnvironment) { [weak self] text in
                 Task { @MainActor in self?.append(text) }
             }
             // Let the last lines land before the verdict.
