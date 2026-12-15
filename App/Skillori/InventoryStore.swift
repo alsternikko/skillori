@@ -31,6 +31,11 @@ final class InventoryStore {
     /// Skills an update stopped in the middle of, by `sourceKey`: the installer had written some
     /// of the source's files and not others. Holds while the files are as the run left them.
     private(set) var halfway: [String: Halfway] = [:]
+    /// Older copies Skillori already fetched from the source, by `sourceKey`: the git tree id of
+    /// the files the installer wrote then. Files it can't make match its record (it leaves out
+    /// `metadata.json`, `__pycache__` and `__pypackages__`, which a source may hold) are not
+    /// offered again as an older copy while they are as that run left them.
+    private(set) var refetched: [String: String] = [:]
     struct Halfway: Codable, Equatable {
         /// The git tree id of the files the run left.
         let localHash: String
@@ -548,6 +553,7 @@ final class InventoryStore {
     /// `add` would leave a copy behind under another folder name.
     func olderCopy(of installation: Installation) -> Adoption? {
         guard installation.installerWroteOtherFiles, link(for: installation) == nil, !isKeptLocal(installation),
+              sourceKey(for: installation).flatMap({ refetched[$0] }) != localTree(of: installation),
               sourceVersion(of: installation) == nil, stoppedHalfway(installation) == nil,
               case .github(let source)? = upstreamSource(for: installation),
               let adoption = adoption(of: [installation], from: source, subpath: sourceSubpath(for: installation)),
@@ -957,6 +963,8 @@ final class InventoryStore {
         // The files as they are now, to tell afterwards what a run that ended badly left.
         let before = filesBefore(installations)
         let recordOnly = installations.allSatisfy(lockIsBehind)
+        // Older copies fetched from the source: if the files still differ afterwards, Update can't help.
+        let refetching = Set(installations.filter { olderCopy(of: $0) != nil }.compactMap { sourceKey(for: $0) })
         if plan.isEmpty {
             // Only a recorded skill with a name that can't be passed on gets here; the run says so.
             // One linked in place of a gone source is not updated from the old one.
@@ -964,7 +972,7 @@ final class InventoryStore {
             guard !recorded.isEmpty else { return }
             _ = await updater.run(names: recorded.map(\.directoryName), targets: targets)
         } else {
-            let finished = await updater.run(names: names, commands: plan.map(\.arguments), targets: targets)
+            let finished = await updater.run(names: names, commands: plan.map(\.arguments), targets: targets, shown: command)
             finishAdoptions(plan.prefix(finished).flatMap(\.adoptions))
         }
         // How this run ended, before another can begin while this Mac is read again.
@@ -980,6 +988,17 @@ final class InventoryStore {
         // line about all their skills when they had updated one.
         await rescan()
         runReadAt = Date()
+        if case .succeeded = phase, !refetching.isEmpty {
+            for installation in inventory?.installations ?? [] {
+                guard let key = sourceKey(for: installation), refetching.contains(key) else { continue }
+                if case .skillsLock(_, _, _, _, .modified) = installation.provenance {
+                    refetched[key] = localTree(of: installation)
+                } else {
+                    refetched[key] = nil
+                }
+            }
+            save()
+        }
         let partway: [String] = if case .failed = phase { settleFailedRun(before: before, ending: ending, ended: ended) } else { [] }
         // Only the record, unless the source moved on in the meantime and the installer brought new files.
         var onlyRecord = recordOnly
@@ -1031,7 +1050,8 @@ final class InventoryStore {
             let recorded = installations.filter { if case .skillsLock = $0.provenance { link(for: $0) == nil } else { false } }
             return recorded.isEmpty ? "" : UpdateRunner.commandText(for: recorded.map(\.directoryName))
         }
-        return plan.map { $0.shown ?? (["npx"] + $0.arguments.dropFirst()).joined(separator: " ") }.joined(separator: " && ")
+        return plan.map { $0.shown ?? (UpdateRunner.environmentPrefix + ["npx"] + $0.arguments.dropFirst()).joined(separator: " ") }
+            .joined(separator: " && ")
     }
 
     // MARK: Handing linked skills to the installer
@@ -1099,10 +1119,7 @@ final class InventoryStore {
             steps.append(UpdateStep(arguments: UpdateRunner.arguments(for: recorded), adoptions: []))
         }
         for command in Adoption.commands(for: olderCopies.map(\.1), package: UpdateRunner.installerPackage) {
-            // Shown with what keeps it to the source, so the line does the same in Terminal.
-            let shown = (UpdateRunner.installerEnvironment.map { "\($0.key)=\($0.value)" } + ["npx"] + command.arguments.dropFirst())
-                .joined(separator: " ")
-            steps.append(UpdateStep(arguments: command.arguments, adoptions: [], shown: shown))
+            steps.append(UpdateStep(arguments: command.arguments, adoptions: []))
         }
         var adoptions: [LinkedAdoption] = []
         for installation in installations where link(for: installation) != nil {
@@ -1343,6 +1360,7 @@ final class InventoryStore {
         next = next.filter { asked.contains($0.key) || present.contains($0.key) || !scanWasComplete }
         readings = next
         sourceVersions = sourceVersions.filter { next[$0.key] != nil }
+        refetched = refetched.filter { next[$0.key] != nil }
         // A mark of an update that stopped holds only while the files are as it left them.
         halfway = halfway.filter { key, mark in
             next[key] != nil && current.installations.contains { sourceKey(for: $0) == key && localTree(of: $0) == mark.localHash }
@@ -1978,6 +1996,7 @@ final class InventoryStore {
         var sourceVersions: [String: [String]]?
         var halfway: [String: Halfway]?
         var runs: [RunRecord]?
+        var refetched: [String: String]?
     }
 
     private static var savedURL: URL? {
@@ -2021,6 +2040,7 @@ final class InventoryStore {
         sourceVersions = saved.sourceVersions ?? [:]
         halfway = saved.halfway ?? [:]
         runs = saved.runs ?? []
+        refetched = saved.refetched ?? [:]
         // Which installers have a key kept; the keys themselves stay in the Keychain until a check runs.
         keyedPackages = Set(links.values.compactMap(\.package).filter(InstallerKeys.has))
     }
@@ -2031,7 +2051,7 @@ final class InventoryStore {
         let saved = Saved(readings: readings, held: held, lastCheck: lastCheck, links: links,
                           pluginReadings: pluginReadings, pluginBaselines: pluginBaselines, codexPlugins: codexPlugins,
                           keptLocal: keptLocal, moves: moves, pastSources: pastSources, sourceVersions: sourceVersions,
-                          halfway: halfway, runs: runs)
+                          halfway: halfway, runs: runs, refetched: refetched)
         try? JSONEncoder().encode(saved).write(to: url, options: .atomic)
     }
 

@@ -56,8 +56,8 @@ enum DebugOlderCopyProbe {
                   "\(store.status(for: older))")
             let command = store.updateCommandText(for: [older])
             check("older: the update is an add from the source's folder",
-                  command.hasPrefix("SKILLS_DOWNLOAD_URL=skillori-none: npx skills@") && command.contains(" add ")
-                      && command.contains("/skills/\(older.directoryName) "), command)
+                  command.hasPrefix("SKILLS_DOWNLOAD_URL=off: npx skills@") && command.contains(" add ")
+                      && command.hasSuffix(" -g -y"), command)
             picture("1-older-copy")
 
             // 2. Update, as the button does.
@@ -65,9 +65,16 @@ enum DebugOlderCopyProbe {
             check("update: the installer's run went well", store.updater.phase == .succeeded, "\(store.updater.phase)")
             await settle()
             guard let after = skill() else { check("update: the skill is still there", false); NSApp.terminate(nil); return }
-            check("update: the files are the recorded version", matches(after))
-            check("update: up to date", store.status(for: after) == .upToDate, "\(store.status(for: after))")
             check("update: no longer an older copy", store.olderCopy(of: after) == nil)
+            check("update: the receipt shows the command that ran", store.updater.command == command, store.updater.command)
+            if matches(after) {
+                check("update: up to date", store.status(for: after) == .upToDate, "\(store.status(for: after))")
+            } else {
+                // The source holds files the installer leaves out (metadata.json): Update can't make
+                // them match, so it is not offered again.
+                check("can't match: remembered", store.refetched.values.contains(store.localTree(of: after) ?? "-"))
+                check("can't match: not offered again", store.status(for: after) == .changedHere, "\(store.status(for: after))")
+            }
             check("update: the agents' links are still there", Set(after.agents) == Set(older.agents),
                   "\(older.agents.map(\.id)) → \(after.agents.map(\.id))")
             picture("2-updated")

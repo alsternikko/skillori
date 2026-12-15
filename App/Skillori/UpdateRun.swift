@@ -235,6 +235,9 @@ final class UpdateRunner {
     /// said when the run started. A run's result belongs to these: see `InventoryStore.currentRun`.
     private(set) var targets: [String: String] = [:]
     private(set) var output = ""
+    /// The command the current or latest run started with, as it was shown. A finished run shows
+    /// this, not what an update of the skill would run now.
+    private(set) var command = ""
     /// How the installer ended, when it ran and ended badly. Nil otherwise.
     private(set) var ending: Ending?
     enum Ending: Equatable {
@@ -260,7 +263,12 @@ final class UpdateRunner {
     /// names the new version over the old files (find-skills, 2026-12-15). An address the
     /// installer can't fetch from makes it fall back to cloning the repository, as it does for
     /// everyone else; the scheme fails at once, and nothing goes over the network for it.
-    nonisolated static let installerEnvironment = ["SKILLS_DOWNLOAD_URL": "skillori-none:"]
+    nonisolated static let installerEnvironment = ["SKILLS_DOWNLOAD_URL": "off:"]
+
+    /// The same, as it is typed before a command, so a line copied to Terminal does what the run does.
+    nonisolated static var environmentPrefix: [String] {
+        installerEnvironment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+    }
 
     /// What is run, as it would be typed. `--yes` and `-y` keep it from asking questions;
     /// `-g` keeps it to the skills installed for every project, which are the ones Skillori tracks.
@@ -269,7 +277,7 @@ final class UpdateRunner {
     }
 
     nonisolated static func commandText(for names: [String]) -> String {
-        (["npx", installerPackage, "update"] + names + ["-g", "-y"]).joined(separator: " ")
+        (environmentPrefix + ["npx", installerPackage, "update"] + names + ["-g", "-y"]).joined(separator: " ")
     }
 
     /// Stops the installer and what it started. The run then reports that it was stopped.
@@ -294,16 +302,18 @@ final class UpdateRunner {
             phase = .failed("This skill's folder name cannot be passed to a command.")
             return false
         }
-        return await run(names: names, commands: [Self.arguments(for: names)], targets: targets) == 1
+        return await run(names: names, commands: [Self.arguments(for: names)], targets: targets,
+                         shown: Self.commandText(for: names)) == 1
     }
 
     /// Runs the installer once for each list of arguments, one after the other, and stops at the
     /// first that ends badly. `names` are the skills the run is for, which the views go by.
     /// Returns how many of the commands went well.
-    func run(names: [String], commands: [[String]], targets: [String: String] = [:]) async -> Int {
+    func run(names: [String], commands: [[String]], targets: [String: String] = [:], shown: String = "") async -> Int {
         guard !isRunning, !names.isEmpty, !commands.isEmpty else { return 0 }
         self.names = names
         self.targets = targets
+        command = shown
         output = ""
         ending = nil
         phase = .running
@@ -388,6 +398,7 @@ final class UpdateRunner {
         self.ending = ending
         self.names = names
         self.targets = targets
+        self.command = ""
         self.phase = phase
         self.output = output
     }
@@ -415,12 +426,14 @@ struct CommandFrame: View {
         let phase = mine ? current : .idle
         let reported = mine || partial ? current : .idle
         let lines = reported != .idle ? runner.lastLines(compact ? 3 : 8) : []
+        // While a run's result is shown, the command it ran; otherwise what an update would run now.
+        let command = reported != .idle && !runner.command.isEmpty ? runner.command : store.updateCommandText(for: installations)
         let tone = Tone.rest
         let inset: CGFloat = compact ? 10 : 14
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text("$").foregroundStyle(tone.secondary)
-                Text(store.updateCommandText(for: installations))
+                Text(command)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)

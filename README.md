@@ -22,7 +22,7 @@ Skillori is a small macOS menu bar app that shows which AI agent skills are on y
   - With checks on, Skillori also runs `codex plugin list` if you have Codex plugins, to ask your own Codex which ones it reads. Codex may look at its catalog online to answer.
   - Two things are only asked if you set them up: an install script you linked a skill to is fetched from its address, and an installer you gave a key is run with `npx` in a temporary folder.
   - On a new installation none of this happens while first start is up. Its last step says what is sent; closing first start earlier starts the checks too.
-- Skillori doesn't write to your skill folders. An update only happens when you press **Update**, and then it's `npx skills update` that writes the files.
+- Skillori doesn't write to your skill folders. An update only happens when you press **Update**, and then it's the installer, `npx skills`, that writes the files: `update`, or `add` from the source for a skill it can't update in place. Skillori runs it with `SKILLS_DOWNLOAD_URL=off:`, so it fetches from the source itself rather than skills.sh's copy, which can lag behind.
 
 ## Status
 
