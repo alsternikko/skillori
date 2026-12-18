@@ -369,6 +369,17 @@ final class UpdateRunner {
         endedAt = ended
     }
 
+    /// Forgets the latest run, before something is prepared for the next.
+    func clear() {
+        guard !isRunning else { return }
+        names = []
+        targets = [:]
+        output = ""
+        command = ""
+        ending = nil
+        phase = .idle
+    }
+
     /// Adds printed text the way a terminal would show it: colour codes dropped, and a line
     /// that is redrawn in place (a spinner, a progress line) replaces itself.
     func append(_ text: String) {
@@ -428,6 +439,62 @@ struct CommandFrame: View {
         let lines = reported != .idle ? runner.lastLines(compact ? 3 : 8) : []
         // While a run's result is shown, the command it ran; otherwise what an update would run now.
         let command = reported != .idle && !runner.command.isEmpty ? runner.command : store.updateCommandText(for: installations)
+        CommandBox(command: command, lines: lines, phase: reported,
+                   // After a run of one skill, say which: the command above is the whole source's.
+                   prefix: partial ? runner.names.joined(separator: ", ") + ": " : "",
+                   compact: compact, stop: { runner.stop() }) {
+            if !compact, let first = installations.first, installations.count == 1 {
+                CopyUpdateCommandButton(installation: first, prominent: false, tone: .rest)
+            }
+        } run: {
+            if showsRun {
+                Button(label(for: phase)) { Task { await store.update(installations) } }
+                    .buttonStyle(PillButtonStyle(prominent: phase != .succeeded, on: .rest, compact: compact))
+                    .disabled(store.isInstalling || phase == .succeeded)
+            }
+        }
+    }
+
+    private func label(for phase: UpdateRunner.Phase) -> String {
+        switch phase {
+        case .idle: "▶ Run"
+        case .running: "Running…"
+        case .succeeded: "Updated"
+        case .failed: "▶ Run again"
+        }
+    }
+}
+
+/// The command that adds skills from a source, while it runs and when it went wrong.
+struct AddFrame: View {
+    @Environment(InventoryStore.self) private var store
+    let run: AddRun
+
+    var body: some View {
+        let runner = store.adder
+        // Nothing to show until there is a command: reading the skill first can be what failed.
+        if !runner.command.isEmpty {
+            CommandBox(command: runner.command, lines: runner.lastLines(3),
+                       phase: run.isActive ? .running : run.failure.map { .failed($0) } ?? .idle, compact: true,
+                       stop: runner.isRunning ? { runner.stop() } : nil) {} run: {}
+        }
+    }
+}
+
+/// A command in a frame, what it printed, and how it went.
+struct CommandBox<Copy: View, Run: View>: View {
+    let command: String
+    let lines: [String]
+    let phase: UpdateRunner.Phase
+    /// Said before why a run ended badly.
+    var prefix = ""
+    var compact = false
+    /// Stops the run. Nil when there is nothing to stop.
+    let stop: (() -> Void)?
+    @ViewBuilder var copy: Copy
+    @ViewBuilder var run: Run
+
+    var body: some View {
         let tone = Tone.rest
         let inset: CGFloat = compact ? 10 : 14
         VStack(alignment: .leading, spacing: 0) {
@@ -438,37 +505,30 @@ struct CommandFrame: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                 Spacer(minLength: 8)
-                if !compact, let first = installations.first, installations.count == 1 {
-                    CopyUpdateCommandButton(installation: first, prominent: false, tone: tone)
-                }
-                if reported == .running {
-                    Button("Stop") { runner.stop() }
+                copy
+                if phase == .running, let stop {
+                    Button("Stop", action: stop)
                         .buttonStyle(PillButtonStyle(prominent: false, on: tone, compact: compact))
                         .help("Stops the installer and what it started")
                         .transition(.opacity)
                 }
-                if showsRun {
-                    Button(label(for: phase)) { Task { await store.update(installations) } }
-                        .buttonStyle(PillButtonStyle(prominent: phase != .succeeded, on: tone, compact: compact))
-                        .disabled(runner.isRunning || phase == .succeeded)
-                }
+                run
             }
             // Keeps the bar as tall with the run button gone as with it.
-            .frame(minHeight: showsRun ? nil : (compact ? 22 : 28))
+            .frame(minHeight: compact ? 22 : 28)
             .font(TypeRole.mono(compact ? 10.5 : 11.5))
             .padding(compact ? EdgeInsets(top: 5, leading: inset, bottom: 5, trailing: 5)
                      : EdgeInsets(top: 8, leading: inset, bottom: 8, trailing: 8))
 
-            if case .failed(let why) = reported {
+            if case .failed(let why) = phase {
                 tone.foreground.opacity(0.14).frame(height: 1)
-                // After a run of one skill, say which: the command above is the whole source's.
-                Text(partial ? "\(runner.names.joined(separator: ", ")): \(why)" : why)
+                Text(prefix + why)
                     .font(TypeRole.sans(12))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(EdgeInsets(top: 8, leading: inset, bottom: lines.isEmpty ? 10 : 2, trailing: inset))
             }
             if !lines.isEmpty {
-                if case .failed = reported {} else { tone.foreground.opacity(0.14).frame(height: 1) }
+                if case .failed = phase {} else { tone.foreground.opacity(0.14).frame(height: 1) }
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                         Text(line).lineLimit(1).truncationMode(.tail)
@@ -485,10 +545,10 @@ struct CommandFrame: View {
         .background(tone.background, in: RoundedRectangle(cornerRadius: compact ? Radius.row : Radius.block, style: .circular))
         // While the installer runs, a soft light goes along the lower edge.
         .overlay(alignment: .bottom) {
-            if reported == .running { RunningEdge(color: tone.foreground).transition(.opacity) }
+            if phase == .running { RunningEdge(color: tone.foreground).transition(.opacity) }
         }
         .clipShape(RoundedRectangle(cornerRadius: compact ? Radius.row : Radius.block, style: .circular))
-        .animation(Motion.swap, value: reported)
+        .animation(Motion.swap, value: phase)
         .accessibilityElement(children: .contain)
     }
 
@@ -519,15 +579,6 @@ struct CommandFrame: View {
                 .frame(height: 2)
                 .allowsHitTesting(false)
             }
-        }
-    }
-
-    private func label(for phase: UpdateRunner.Phase) -> String {
-        switch phase {
-        case .idle: "▶ Run"
-        case .running: "Running…"
-        case .succeeded: "Updated"
-        case .failed: "▶ Run again"
         }
     }
 }

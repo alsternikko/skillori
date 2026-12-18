@@ -124,7 +124,7 @@ struct FindSourcesSheet: View {
                     } else {
                         Button("Link and update") { linkAndUpdate() }
                             .buttonStyle(PillButtonStyle(prominent: true))
-                            .disabled(store.updater.isRunning)
+                            .disabled(store.isInstalling)
                             .keyboardShortcut(.defaultAction)
                         Button("Link only") { linkChosenAndClose() }
                             .buttonStyle(PillButtonStyle())

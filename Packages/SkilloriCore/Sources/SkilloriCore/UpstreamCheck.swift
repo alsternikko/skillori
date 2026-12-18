@@ -354,6 +354,20 @@ public struct GitHubTrees: Sendable {
         return answer.flatMap(Self.tree(from:))
     }
 
+    /// Whether the repository answered only to the reader.
+    func isPrivate(_ source: UpstreamSource) async -> Bool { await signIn?.isPrivate(source.name.lowercased()) ?? false }
+
+    /// One file: from the open address, or as the reader for a repository only they can see. A
+    /// public one never gets the reader's sign-in, not even when the file is gone.
+    func file(_ open: URLRequest, _ asReader: URLRequest, isPrivate: Bool) async -> Data? {
+        if isPrivate {
+            guard let signIn else { return nil }
+            return try? await signedIn(asReader, signIn)?.get()
+        }
+        guard let (data, response) = try? await transport(open), response.statusCode == 200 else { return nil }
+        return data
+    }
+
     /// The same question as the reader, or nil when there is no sign-in to ask with.
     private func signedIn(_ request: URLRequest, _ signIn: GitHubSignIn) async -> Result<Data, UpstreamState.Reason>? {
         guard let token = await signIn.token() else { return nil }
@@ -367,7 +381,8 @@ public struct GitHubTrees: Sendable {
     }
 
     /// One question. A public answer is remembered by its ETag, so it can be asked again
-    /// conditionally; an answer given to the reader is never kept, in memory or on disk.
+    /// conditionally; an answer given to the reader is not. What is told from one, which skills the
+    /// repository has, stays in memory, and only marks that name nothing are saved (`SourceCatalog`).
     private func fetch(_ request: URLRequest) async -> Result<Data, UpstreamState.Reason> {
         var refused = false
         return await fetch(request, asReader: false, refused: &refused)
@@ -589,6 +604,21 @@ public enum UpstreamChecker {
     /// Answers every question, asking each source once, with what a gone source said.
     public static func answers(to questions: [UpstreamQuestion], using trees: GitHubTrees = GitHubTrees.app,
                                installers: InstallerScripts = InstallerScripts()) async -> [String: UpstreamAnswer] {
+        await survey(questions, using: trees, installers: installers).answers
+    }
+
+    /// The answers, and the list of files each repository that answered gave: what else it has
+    /// can be told from that without another question.
+    public struct Survey: Sendable {
+        public var answers: [String: UpstreamAnswer] = [:]
+        public var trees: [UpstreamSource: SourceTree] = [:]
+        /// Those of them that answered only to the reader.
+        public var privateSources: Set<UpstreamSource> = []
+    }
+
+    public static func survey(_ questions: [UpstreamQuestion], using trees: GitHubTrees = GitHubTrees.app,
+                              installers: InstallerScripts = InstallerScripts()) async -> Survey {
+        var listed: [UpstreamSource: SourceTree] = [:]
         var answers: [String: UpstreamAnswer] = [:]
         var bySource: [SkillSource: [UpstreamQuestion]] = [:]
         for question in questions {
@@ -618,6 +648,7 @@ public enum UpstreamChecker {
                 if let next = pending.popFirst() {
                     group.addTask { (next, await ask(next)) }
                 }
+                if case .github(let repository) = source, case .success(let tree) = result.tree { listed[repository] = tree }
                 for question in bySource[source] ?? [] {
                     switch result.tree {
                     case .success(let tree):
@@ -629,7 +660,9 @@ public enum UpstreamChecker {
                 }
             }
         }
-        return answers
+        var privateSources = Set<UpstreamSource>()
+        for source in listed.keys where await trees.isPrivate(source) { privateSources.insert(source) }
+        return Survey(answers: answers, trees: listed, privateSources: privateSources)
     }
 }
 

@@ -19,10 +19,11 @@ Skillori is a small macOS menu bar app that shows which AI agent skills are on y
 - Skill content is treated as untrusted data. Skillori never runs a script from a skill, neither while reading nor while comparing.
 - Nothing is uploaded. The app asks two kinds of question, and both can be turned off: a daily update check to skillori.app, and the source checks.
   - A source check asks GitHub about a repository by name (the tree of a skill's folder, or a plugin's manifest and marketplace file). It carries nothing about you.
+  - The same answer shows which other skills the repository has. For one that is new since Skillori first looked, and for those you see on the source's page, Skillori also reads the skill's `SKILL.md` at GitHub, to show what it is for.
   - With checks on, Skillori also runs `codex plugin list` if you have Codex plugins, to ask your own Codex which ones it reads. Codex may look at its catalog online to answer.
   - Two things are only asked if you set them up: an install script you linked a skill to is fetched from its address, and an installer you gave a key is run with `npx` in a temporary folder.
   - On a new installation none of this happens while first start is up. Its last step says what is sent; closing first start earlier starts the checks too.
-- Skillori doesn't write to your skill folders. An update only happens when you press **Update**, and then it's the installer, `npx skills`, that writes the files: `update`, or `add` from the source for a skill it can't update in place. Skillori runs it with `SKILLS_DOWNLOAD_URL=off:`, so it fetches from the source itself rather than skills.sh's copy, which can lag behind.
+- Skillori doesn't write to your skill folders. An update only happens when you press **Update**, and then it's the installer, `npx skills`, that writes the files: `update`, or `add` from the source for a skill it can't update in place. A new skill is added the same way, and only when you press **Add**. Skillori runs it with `SKILLS_DOWNLOAD_URL=off:`, so it fetches from the source itself rather than skills.sh's copy, which can lag behind.
 
 ## Status
 

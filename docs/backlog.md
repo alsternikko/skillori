@@ -100,6 +100,20 @@ Provat: kommandot och skriptet för alla 25 skills på utvecklarens Mac i ett ti
 
 Kvar som idéer: att ta emot ett sådant kommando i Skillori (klistra in, kryssa, installera), plugins som marketplace-kommandon, en delningssida på skillori.app, och att följa en lista på en adress.
 
+## Nya skills hos en källa
+
+**✅ byggt (17 december, inte släppt):** Skillori säger till när en källa du redan har skills från får en ny. Förut jämfördes bara det som redan var installerat, så `ui-research` hos `emilkowalski/skills` märktes inte.
+
+- **Vad som är nytt:** listan över källans filer hämtas redan vid varje kontroll. Den första fullständiga listan är utgångsläget och ger ingen nyhet. Därefter är en skill ny om dess mappnamn inte har setts i källan förut. En flyttad skill, eller en som försvinner och kommer tillbaka, räknas inte, och inte heller det som dyker upp för att källan bytt gren eller flyttat sina mappar. Listor som GitHub kapar (`antigravity-awesome-skills`, över 11 000 `SKILL.md`) ger aldrig nyheter.
+- **Vilka skills en källa har** läses med samma regel som `discoverSkills` i `npx skills` 1.7.6 (`SkillListing`), utom att agenters egna mappar (`.claude/skills`) bara räknas när källan inte har några skills på annat håll. Känt och lämnat: mappar som bara pekas ut av ett plugin-manifest i källan missas om den också har en `skills`-mapp.
+- **I appen:** en rad per källa i "Things for you". En ny skill läggs till med "▶ Add" direkt på raden, flera leder till källans sida. "Skip" tar bort raden. Panelen har en rad och notisen nämner namnen. Menyikonen räknar fortfarande bara uppdateringar.
+- **Källans sida** är ny: det som inte finns på datorn med beskrivning, "Read" och "▶ Add", och under det dina egna. Den nås från källans utfällda rad i Your skills, från "More from here" på en skills sida och från panelen.
+- **Att lägga till** kör `add <owner/repo/mapp> -s <namn>` för de agenter som minst hälften av dina skills från källan finns i. Installeraren tömmer mappen den skriver till, och mappen får sitt namn av `SKILL.md`. Därför läses filen på nytt vid trycket, och finns något redan under det namnet läggs den inte till. Namnet skickas med så att installeraren stannar om den läser ett annat än det som kontrollerades.
+- **Privata källor:** namnen på deras skills sparas inte på disken, bara märken (hashar) av det som setts.
+- `SKILL.md` för en ny skill, och för dem som visas på källans sida, läses hos GitHub för att visa vad den är till för.
+
+Provas med `SKILLORI_NEWS_PROBE` (`App/Skillori/DebugNewsProbe.swift`) i ett tillfälligt HOME, med riktiga GitHub och riktiga installeraren.
+
 ## Senare / idéer
 
 - "Find more…": sök `SKILL.md` i vald katalog och föreslå nya rötter.

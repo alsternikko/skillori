@@ -317,7 +317,7 @@ struct SkillPage: View {
                               + "so npx skills in Terminal still offers an update. Updating the record writes the same files and the lock file with them.",
                           todo: Todo(id: "record", app: nil, title: "", detail: "",
                                      button: running ? "Updating…" : failure != nil ? "▶ Try again" : "▶ Update the record",
-                                     act: .updateSkills([installation]), busy: runner.isRunning, prominent: true),
+                                     act: .updateSkills([installation]), busy: store.isInstalling, prominent: true),
                           command: running || failure != nil ? [installation] : nil)
         }
         switch status {
@@ -350,7 +350,7 @@ struct SkillPage: View {
                               ?? "Updating replaces this copy with the source’s.",
                           todo: Todo(id: "update", app: nil, title: "", detail: "",
                                      button: running && mine ? "Updating…" : failure != nil ? "▶ Try again" : "▶ Update",
-                                     act: .updateSkills([installation]), busy: running, prominent: true),
+                                     act: .updateSkills([installation]), busy: store.isInstalling, prominent: true),
                           extra: extra,
                           command: (running && mine) || failure != nil ? [installation] : nil)
         case .differs:
@@ -576,6 +576,10 @@ struct SkillPage: View {
                         Button(Self.openLabel(for: moved)) { NSWorkspace.shared.open(moved) }.buttonStyle(PillButtonStyle())
                     } else if let url = source.webURL(subpath: store.sourceSubpath(for: installation)) {
                         Button(Self.openLabel(for: source)) { NSWorkspace.shared.open(url) }.buttonStyle(PillButtonStyle())
+                    }
+                    if let followed = store.followedSource(of: installation), followed.catalog != nil {
+                        Button("More from here") { open(.source(followed.id)) }.buttonStyle(PillButtonStyle())
+                            .help("The other skills \(followed.name) has")
                     }
                     if store.link(for: installation) != nil {
                         Button("Unlink") { store.unlink(installation) }.buttonStyle(PillButtonStyle())

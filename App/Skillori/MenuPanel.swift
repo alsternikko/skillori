@@ -219,7 +219,7 @@ struct MenuPanel: View {
             if let installation = item.installation {
                 Button("▶") { Task { await store.update([installation]) } }
                     .buttonStyle(IconButtonStyle(ghost: true))
-                    .disabled(store.updater.isRunning)
+                    .disabled(store.isInstalling)
                     .help(store.updateCommandText(for: [installation]))
                     .accessibilityLabel("Update \(item.title)")
             } else if reservesButton {
@@ -359,6 +359,11 @@ extension PanelModel {
             // Codex plugins Codex no longer reads; the library opens each one's page in Codex.
             let text = moved.count == 1 ? "Codex no longer loads \(moved[0].plugin.title)" : "Codex no longer loads \(moved.count) plugins"
             tail.append(.link(text: text, label: "Show", command: .library))
+        }
+        // Skills a source has added since Skillori first looked, with the way to where they can be added.
+        for (source, skills) in store.sourceNews.prefix(3) {
+            let text = skills.count == 1 ? "New skill: \(skills[0].title)" : "\(skills.count) new skills at \(source.source.owner)"
+            tail.append(.link(text: text, label: "Show", command: .page(.source(source.id))))
         }
         if store.heldCount > 0 {
             tail.append(.line(text: "\(store.heldCount) held back", data: "BY YOU", muted: false))

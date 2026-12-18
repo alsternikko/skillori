@@ -23,6 +23,8 @@ public struct Adoption: Sendable, Equatable {
     /// one name, and `-s` takes whichever it finds first (seen in materic-inc/plugins, which has
     /// `twombly` and `twombly-hosted/…/twombly`; checked with skills 1.7.6 on 2026-11-20).
     public var subpath: String? = nil
+    /// Tells the installer the name as well as the folder, so it stops if the two don't go together.
+    public var namesSkill = false
 
     /// The installer's agent for each personal skills folder it writes, relative to home. From
     /// the `npx skills` agent table (`globalSkillsDir`), checked in version 1.7.6.
@@ -111,7 +113,8 @@ public struct Adoption: Sendable, Equatable {
             if let folder = group[0].subpath {
                 let source = group[0].source
                 let target = source.ref.map { "https://github.com/\(source.name)/tree/\($0)/\(folder)" } ?? source.name + "/" + folder
-                return (["--yes", package, "add", target, "-a"] + group[0].agents + ["-g", "-y"], group)
+                let named = group[0].namesSkill ? ["-s", group[0].skill] : []
+                return (["--yes", package, "add", target] + named + ["-a"] + group[0].agents + ["-g", "-y"], group)
             }
             for adoption in group where !skills.contains(adoption.skill) { skills.append(adoption.skill) }
             let arguments = ["--yes", package, "add", group[0].source.name, "-s"] + skills
@@ -125,7 +128,9 @@ public struct Adoption: Sendable, Equatable {
     public static func installName(_ name: String) -> String {
         var out = ""
         var dash = false
-        for character in name.lowercased() {
+        // Code point by code point, as the installer does: a letter with a loose accent is two.
+        for scalar in name.lowercased().unicodeScalars {
+            let character = Character(scalar)
             if character.isASCII && (character.isLetter || character.isNumber || character == "." || character == "_") {
                 if dash { out.append("-"); dash = false }
                 out.append(character)

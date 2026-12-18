@@ -16,6 +16,8 @@ enum LibraryPage: Hashable {
     case apps
     case skill(Installation.ID)
     case app(String)
+    /// One repository: the skills it has, on this Mac and not. By `FollowedSource.id`.
+    case source(String)
     /// Everything Skillori knows about one skill: the full record.
     case details(Installation.ID)
     case folders
@@ -49,6 +51,10 @@ struct Todo: Identifiable {
         /// Adds Codex plugins again from Codex's current catalog, by their ids there.
         case addCodexPlugins([String])
         case keepNewer([String])
+        /// Has the installer add skills from a source, by the source's id.
+        case addSkills([OfferedSkill], String)
+        /// Takes new skills off the list without adding them.
+        case passOn([OfferedSkill], String)
         case open(LibraryPage)
         case refresh
         case turnOnChecks
@@ -72,6 +78,10 @@ struct Todo: Identifiable {
     /// The installer's run for these skills is shown under the line: while it runs, when it
     /// went wrong, and for a moment after it went well.
     var command: [Installation]?
+    /// The same for skills being added.
+    var adding: AddRun?
+    /// A quieter way to be done with the line, beside its button.
+    var aside: (label: String, act: Act)?
 }
 
 @MainActor
@@ -131,7 +141,7 @@ enum Assist {
                                  ?? (titles.count == 1 ? newerSentence(skills[0], source: source, store: store) : names(titles) + ". ")
                                  + (titles.count == 1 ? "Updating replaces it with the source’s version." : "Updating replaces them with the source’s version."),
                              button: running ? "Updating…" : failure != nil ? "▶ Try again" : "▶ Update", act: .updateSkills(skills),
-                             page: titles.count == 1 ? .skill(skills[0].id) : nil, busy: runner.isRunning, prominent: true,
+                             page: titles.count == 1 ? .skill(skills[0].id) : nil, busy: store.isInstalling, prominent: true,
                              command: running || failure != nil ? skills : nil))
         }
         // The source's line is already gone, or still has other skills to update.
@@ -171,6 +181,7 @@ enum Assist {
         if !moved.isEmpty {
             list.append(codexTodo(store, moved))
         }
+        list += newsTodos(store)
         // Changes made on this Mac, which an update would replace.
         let changed = (store.inventory?.installations ?? []).filter { store.status(for: $0) == .changedHere }
         if !changed.isEmpty {
@@ -201,6 +212,63 @@ enum Assist {
                              button: "Try again", act: .refresh, page: .mine))
         }
         return list
+    }
+
+    /// Skills that turned up at a source the reader has others from. One can be added from the
+    /// line itself; several are chosen on the source's page, where each says what it is for.
+    private static func newsTodos(_ store: InventoryStore) -> [Todo] {
+        var list = store.sourceNews.map { newsTodo(store, $0.source, $0.skills) }
+        // A run keeps its line to the end: once the files are in place the skill is no longer
+        // news, and one added from the source's page may never have been.
+        if let latest = store.addRun, let run = store.addRun(from: latest.source), !list.contains(where: { $0.id == "new:" + run.source }),
+           let source = store.followedSource(run.source) {
+            list.insert(runTodo(store, run, source: source), at: 0)
+        }
+        // An added skill is no longer news: its receipt takes the line's place, or stands beside
+        // the line when the source has more.
+        if let receipt = store.addReceipt {
+            let id = list.contains { $0.id == "new:" + receipt.source } ? "new-receipt:" + receipt.source : "new:" + receipt.source
+            list.insert(addedTodo(receipt, id: id), at: 0)
+        }
+        return list
+    }
+
+    private static func runTodo(_ store: InventoryStore, _ run: AddRun, source: FollowedSource) -> Todo {
+        let what = names(run.titles)
+        return Todo(id: "new:" + source.id, app: nil, title: run.isActive ? "Adding \(what)" : "Could not add \(what)",
+                    detail: run.failure ?? "The installer fetches it from \(source.name).",
+                    button: run.isActive ? "Adding…" : "▶ Try again", act: .addSkills(run.skills, source.id),
+                    page: .source(source.id), busy: store.isInstalling, prominent: true, adding: run,
+                    aside: run.isActive ? nil : ("Skip", .passOn(run.skills, source.id)))
+    }
+
+    static func newsTodo(_ store: InventoryStore, _ source: FollowedSource, _ skills: [OfferedSkill]) -> Todo {
+        let run = store.addRun(from: source.id).flatMap { run in
+            run.skills.contains { added in skills.contains { $0.subpath == added.subpath } } ? run : nil
+        }
+        let running = run?.isActive == true, failed = run?.failure != nil
+        let one = skills.count == 1 ? skills[0] : nil
+        let tried = run.map { names($0.titles) } ?? ""
+        let what = one.map { skill in
+            let summary = SkillLine.short(skill.detail?.summary)
+            return (summary.isEmpty ? "" : summary + (summary.hasSuffix(".") ? " " : ". ")) + "You have \(source.installed.count == 1 ? "another skill" : "other skills") from there."
+        } ?? names(skills.map(\.title)) + "."
+        return Todo(id: "new:" + source.id, app: nil,
+                    title: failed ? "Could not add \(tried)"
+                        : one.map { "\($0.title) is new at \(source.name)" } ?? "\(skills.count) new skills at \(source.name)",
+                    detail: run?.failure ?? what,
+                    button: running ? "Adding…" : one == nil ? "Show" : failed ? "▶ Try again" : "▶ Add",
+                    act: one.map { .addSkills([$0], source.id) } ?? .open(.source(source.id)),
+                    page: .source(source.id), busy: one != nil && store.isInstalling, prominent: true, adding: run,
+                    aside: running ? nil : ("Skip", .passOn(skills, source.id)))
+    }
+
+    static func addedTodo(_ receipt: AddReceipt, id: String) -> Todo {
+        let one = receipt.titles.count == 1
+        return Todo(id: id, app: nil, title: one ? "Added \(receipt.titles[0])" : "Added \(receipt.titles.count) skills",
+                    detail: "From \(receipt.sourceName), for \(names(receipt.agents)). Start a new agent session to load \(one ? "it" : "them").",
+                    button: "✓ Added", act: .open(.mine),
+                    page: one ? receipt.installations.first.map { .skill($0) } ?? .source(receipt.source) : .source(receipt.source), done: true)
     }
 
     /// The line for an update that just went well: what was updated, from where and when, and
@@ -337,7 +405,12 @@ enum Assist {
     static func note(forSource skills: [MySkill], store: InventoryStore) -> (text: String, kind: StatusChip.Kind)? {
         let notes = skills.compactMap { note(for: $0, store: store) }
         let order: [StatusChip.Kind] = [.new, .attention, .neutral, .outline]
-        guard let kind = order.first(where: { kind in notes.contains { $0.kind == kind } }) else { return nil }
+        guard let kind = order.first(where: { kind in notes.contains { $0.kind == kind } }) else {
+            // Nothing about the skills here: then whether the source has new ones.
+            guard store.catalogs.values.contains(where: \.hasNews) else { return nil }
+            let new = skills.first.flatMap { store.followedSource(of: $0.primary) }.map { store.news(from: $0).count } ?? 0
+            return new == 0 ? nil : ("\(new) new", .new)
+        }
         let pressing = notes.filter { $0.kind == kind }
         if kind == .new { return (pressing.count == 1 ? "1 update" : "\(pressing.count) updates", .new) }
         let text = pressing[0].text
@@ -660,6 +733,8 @@ struct TodoButton: View {
         case .updatePlugins(let plugins): Task { await store.updatePlugins(plugins) }
         case .addCodexPlugins(let ids): Task { await store.addCodexPlugins(ids) }
         case .keepNewer: confirming = true
+        case .addSkills(let skills, let source): Task { await store.add(skills, from: source) }
+        case .passOn(let skills, let source): store.passOn(skills, from: source)
         case .open(let page): open(page)
         case .refresh: Task { await store.refresh() }
         case .turnOnChecks: store.checksEnabled = true
@@ -679,6 +754,7 @@ struct TodoButton: View {
 
 /// One thing to do: a sentence, a line saying why, and one button.
 struct TodoLine: View {
+    @Environment(InventoryStore.self) private var store
     let todo: Todo
     /// The block it sits on; nil for a plain card.
     var tone: Tone?
@@ -698,7 +774,14 @@ struct TodoLine: View {
                 }
                 Spacer(minLength: 12)
                 // A notice has no button: there is nothing to do but know it.
+                if let aside = todo.aside {
+                    TodoButton(todo: Todo(id: todo.id + ":aside", app: nil, title: "", detail: "", button: aside.label, act: aside.act),
+                               style: tone?.litButton() ?? LitButtonStyle(), open: open)
+                }
                 if !leadsHere, !todo.button.isEmpty { TodoButton(todo: todo, style: style, open: open) }
+            }
+            if let adding = todo.adding, !store.adder.command.isEmpty {
+                AddFrame(run: adding).padding(.leading, 40).padding(.top, 10).transition(.opacity)
             }
             // The run itself, as the command it is, under the line it belongs to.
             if let command = todo.command {
@@ -708,7 +791,7 @@ struct TodoLine: View {
                     .transition(.opacity)
             }
         }
-        .animation(Motion.fold, value: todo.command != nil)
+        .animation(Motion.fold, value: todo.command != nil || todo.adding != nil)
         .padding(.vertical, 12)
         .padding(.horizontal, tone == nil ? 12 : 0)
         .background((tone == nil ? Palette.ink : (tone?.blockForeground ?? Palette.ink)).opacity(hovering && page != nil ? 0.05 : 0),
@@ -716,7 +799,8 @@ struct TodoLine: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { if let page { open(page) } }
-        .accessibilityElement(children: .combine)
+        // With two buttons they are kept apart, so the line's own press isn't the one that skips it.
+        .accessibilityElement(children: todo.aside == nil ? .combine : .contain)
     }
 
     private var leadsHere: Bool {
@@ -757,6 +841,9 @@ struct MySkillsList: View {
                         if isOpen {
                             VStack(spacing: 0) {
                                 ForEach(skills) { line($0, indent: SourceLine.indent) }
+                                if let source = skills.first.flatMap({ store.followedSource(of: $0.primary) }), source.catalog != nil {
+                                    MoreLine(source: source) { open(.source(source.id)) }.padding(.leading, SourceLine.indent)
+                                }
                             }
                             .overlay(alignment: .leading) {
                                 Rectangle().fill(Palette.line).frame(width: 1).padding(.leading, SourceLine.guide)
@@ -839,6 +926,28 @@ struct SourceLine: View {
     static func names(_ names: [String]) -> String {
         if names.count > 3 { return names.prefix(3).joined(separator: ", ") + " and \(names.count - 3) more" }
         return names.dropLast().joined(separator: ", ") + " and " + (names.last ?? "")
+    }
+}
+
+/// Under a source's skills: how many more it has, and the way to them.
+struct MoreLine: View {
+    @Environment(InventoryStore.self) private var store
+    let source: FollowedSource
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(label + " ›").font(TypeRole.sans(13)).foregroundStyle(Palette.ink2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).frame(height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var label: String {
+        let count = store.missing(from: source).count
+        return count == 0 ? "See the source" : "\(count) more skill\(count == 1 ? "" : "s") at this source"
     }
 }
 
@@ -1078,6 +1187,7 @@ enum LibraryPaging {
         case .apps: "From your apps"
         case .skill(let id), .details(let id): store.installation(id: id)?.displayName ?? "Skill"
         case .app(let name): name
+        case .source(let id): store.followedSource(id)?.name ?? id
         case .folders: "Folders"
         }
     }
@@ -1116,6 +1226,8 @@ struct LibraryPageView: View {
             }
         case .app(let name):
             AppPage(app: name, backTitle: backTitle, back: back, open: open)
+        case .source(let id):
+            SourceSkillsPage(id: id, backTitle: backTitle, back: back, open: open)
         case .folders:
             VStack(spacing: 6) {
                 Crumb(title: backTitle, action: back)

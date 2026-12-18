@@ -95,6 +95,16 @@ final class InventoryStore {
         /// The GitHub repository it was linked to (`owner/repo`), so Find sources can look there again.
         var repository: String? = nil
     }
+    /// What each repository the reader has skills from has to offer, by its name in lower case.
+    var catalogs: [String: SourceCatalog] = [:]
+    /// Skills being added from a source, or the latest attempt that went wrong.
+    var addRun: AddRun?
+    /// What adding left behind when it ended badly, by path, with a fingerprint of it as it was then.
+    var addLeftovers: [String: String] = [:]
+    /// Whether private sources have been asked for their lists since Skillori started.
+    private var hasAskedPrivate = false
+    /// Skills that were just added, shown for a moment.
+    var addReceipt: AddReceipt?
     /// What each Claude Code plugin's marketplace last said, by plugin id (`name@marketplace`).
     private(set) var pluginReadings: [String: UpstreamReading] = [:]
     /// Folder hashes at installed plugin commits. They never change, so each is asked for once.
@@ -282,6 +292,9 @@ final class InventoryStore {
     }
     /// Runs the installer's update command when the reader asks for it.
     let updater = UpdateRunner()
+    /// Runs the installer when a skill is added. Apart from `updater`, so a result about a skill
+    /// that was added is never read as one about a skill that was updated.
+    let adder = UpdateRunner()
     /// Runs Claude Code's update for its plugins when the reader asks for it.
     let pluginUpdater = PluginUpdateRunner()
     /// Adds Codex plugins again from Codex's current catalog when the reader asks for it.
@@ -334,7 +347,7 @@ final class InventoryStore {
     private static let minimumScanDisplay: TimeInterval = 0.45
     /// How long an answer stands before the sources are asked again.
     static let checkInterval: TimeInterval = 6 * 60 * 60
-    private let usesSampleReadings: Bool
+    let usesSampleReadings: Bool
     /// Whether this run may change what the app keeps between runs: the saved links and
     /// answers, and installer keys. A test run (pictures, probes) links, unlinks and plays
     /// updates on the reader's own skills, so it keeps nothing unless it has a test home of its own.
@@ -775,7 +788,7 @@ final class InventoryStore {
     }
 
     /// The reader's own skills, which are the ones a status says something about.
-    private var own: [Installation] {
+    var own: [Installation] {
         (inventory?.installations ?? []).filter { if case .managed = $0.provenance { false } else { true } }
     }
 
@@ -951,7 +964,7 @@ final class InventoryStore {
     /// on the installer's record.
     func update(_ installations: [Installation]) async {
         let names = installations.map(\.directoryName)
-        guard !names.isEmpty, !updater.isRunning else { return }
+        guard !names.isEmpty, !isInstalling else { return }
         receipt = nil
         let started = Date()
         let command = updateCommandText(for: installations)
@@ -1018,7 +1031,7 @@ final class InventoryStore {
     }
 
     /// How the latest run ended, in a few words, for the run log.
-    private static func runOutcome(_ phase: UpdateRunner.Phase, ending: UpdateRunner.Ending?, recordOnly: Bool) -> String {
+    static func runOutcome(_ phase: UpdateRunner.Phase, ending: UpdateRunner.Ending?, recordOnly: Bool) -> String {
         switch phase {
         case .succeeded: return recordOnly ? "wrote the installer’s record" : "went well"
         case .failed:
@@ -1032,7 +1045,7 @@ final class InventoryStore {
         }
     }
 
-    private func log(_ run: RunRecord) {
+    func log(_ run: RunRecord) {
         runs.append(run)
         if runs.count > Self.keptRuns { runs.removeFirst(runs.count - Self.keptRuns) }
         save()
@@ -1224,8 +1237,12 @@ final class InventoryStore {
         } + pluginUpdates.compactMap { plugin -> Notifier.Found? in
             guard case .updateAvailable(let upstream) = pluginReadings[plugin.id]?.state else { return nil }
             return Notifier.Found(key: "plugin:" + plugin.id, source: "\(plugin.app) plugin \(plugin.name)", upstream: upstream)
+        } + sourceNews.flatMap { source, skills in
+            skills.map { Notifier.Found(key: "new:" + source.id, source: source.name, upstream: $0.subpath, newSkill: $0.title) }
         }
-        Notifier.shared.updatesFound(found)
+        // A private source that has not answered since the start still has what was told about it.
+        let silent = catalogs.filter { $0.value.isPrivate && !$0.value.isListed }.keys.map { "new:" + $0 + "@" }
+        Notifier.shared.updatesFound(found, keeping: silent)
     }
 
     /// Reads this Mac again and then asks the sources, whatever the age of the last answer.
@@ -1247,7 +1264,11 @@ final class InventoryStore {
             return
         }
         guard let inventory else { return }
-        if !force, let lastCheck, Date().timeIntervalSince(lastCheck) < Self.checkInterval { return }
+        // A private source's list is not saved, so what is new there is known again only once it
+        // has answered: ask at the start, whatever the age of the last answer.
+        let needsPrivate = !hasAskedPrivate && catalogs.values.contains { $0.isPrivate && !$0.isListed }
+        if !force, !needsPrivate, let lastCheck, Date().timeIntervalSince(lastCheck) < Self.checkInterval { return }
+        if only == nil { hasAskedPrivate = true }
         #if DEBUG
         if usesSampleReadings, links.isEmpty,
            let unknown = inventory.installations.filter({ $0.provenance == .unknown }).min(by: { $0.displayName < $1.displayName }) {
@@ -1299,7 +1320,8 @@ final class InventoryStore {
             guard case .skillsLock(_, _, let subpath, let baseline, _) = installation.provenance else { return nil }
             return UpstreamQuestion(key: key, source: upstreamSource(for: installation), subpath: subpath, baseline: baseline)
         }
-        let answers = await UpstreamChecker.answers(to: questions)
+        let survey = await UpstreamChecker.survey(questions)
+        let answers = survey.answers
         var baselines = pluginBaselines
         let pluginAnswers = plugins.isEmpty ? [:] : await PluginChecker().check(plugins, baselines: &baselines)
         pluginBaselines = baselines
@@ -1376,6 +1398,7 @@ final class InventoryStore {
         }
         lastAttempt = now
         await planAskingAgain()
+        await takeLists(survey, forgetting: only == nil && scanWasComplete)
         save()
         if only == nil { await askCodex(force: force) }
         notifyUpdates()
@@ -1997,6 +2020,7 @@ final class InventoryStore {
         var halfway: [String: Halfway]?
         var runs: [RunRecord]?
         var refetched: [String: String]?
+        var catalogs: [String: SourceCatalog]?
     }
 
     private static var savedURL: URL? {
@@ -2041,17 +2065,18 @@ final class InventoryStore {
         halfway = saved.halfway ?? [:]
         runs = saved.runs ?? []
         refetched = saved.refetched ?? [:]
+        catalogs = saved.catalogs ?? [:]
         // Which installers have a key kept; the keys themselves stay in the Keychain until a check runs.
         keyedPackages = Set(links.values.compactMap(\.package).filter(InstallerKeys.has))
     }
 
-    private func save() {
+    func save() {
         guard keepsState, let url = Self.savedURL else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let saved = Saved(readings: readings, held: held, lastCheck: lastCheck, links: links,
                           pluginReadings: pluginReadings, pluginBaselines: pluginBaselines, codexPlugins: codexPlugins,
                           keptLocal: keptLocal, moves: moves, pastSources: pastSources, sourceVersions: sourceVersions,
-                          halfway: halfway, runs: runs, refetched: refetched)
+                          halfway: halfway, runs: runs, refetched: refetched, catalogs: catalogs)
         try? JSONEncoder().encode(saved).write(to: url, options: .atomic)
     }
 

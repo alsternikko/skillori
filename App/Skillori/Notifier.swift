@@ -69,11 +69,14 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         #endif
     }
 
-    /// One update the reader might want to hear about: a skill, its source and the revision there.
+    /// One thing the reader might want to hear about: an update of a skill, with its source and the
+    /// revision there, or a new skill at a source they have others from.
     struct Found: Hashable {
         let key: String
         let source: String
         let upstream: String
+        /// The skill's name when it is one the source has added, and not an update.
+        var newSkill: String? = nil
         var token: String { "\(key)@\(upstream)" }
     }
 
@@ -81,11 +84,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// Revisions told about are remembered, so a restart does not repeat them. Nothing counts as
     /// told while macOS does not show Skillori's notifications (its question unanswered, or
     /// answered no): once it does, the next check tells about everything that is waiting.
-    func updatesFound(_ found: [Found]) {
+    func updatesFound(_ found: [Found], keeping silent: [String] = []) {
         guard isEnabled, let center else {
             // The reader turned notifications off in Settings: what is there now is old news if
             // they turn them on again.
-            _ = remember(found)
+            _ = remember(found, keeping: silent)
             return
         }
         Task { @MainActor in
@@ -94,26 +97,38 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 UserDefaults.standard.removeObject(forKey: Self.toldKey)
                 return
             }
-            let new = remember(found)
+            let new = remember(found, keeping: silent)
             guard !new.isEmpty else { return }
             try? await center.add(UNNotificationRequest(identifier: Self.updatesID, content: Self.content(for: new), trigger: nil))
         }
     }
 
     /// Notes these updates as told and gives the ones that were not told before.
-    private func remember(_ found: [Found]) -> [Found] {
+    /// What was told about a source in `silent` is kept: nothing is known of it right now.
+    private func remember(_ found: [Found], keeping silent: [String]) -> [Found] {
         var told = Set(UserDefaults.standard.stringArray(forKey: Self.toldKey) ?? [])
         // Forget revisions that are no longer an update, so a later one at the same skill is new again.
-        told.formIntersection(Set(found.map(\.token)))
+        let current = Set(found.map(\.token))
+        told = told.filter { token in current.contains(token) || silent.contains { token.hasPrefix($0) } }
         let new = found.filter { !told.contains($0.token) }
         told.formUnion(new.map(\.token))
         UserDefaults.standard.set(Array(told).sorted(), forKey: Self.toldKey)
         return new
     }
 
-    private static func content(for new: [Found]) -> UNNotificationContent {
-        let sources = Dictionary(grouping: new, by: \.source)
+    private static func content(for found: [Found]) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
+        content.threadIdentifier = Self.updatesID
+        let added = found.filter { $0.newSkill != nil }, new = found.filter { $0.newSkill == nil }
+        let names = Assist.names(added.compactMap(\.newSkill))
+        let origins = Set(added.map(\.source))
+        if new.isEmpty {
+            content.title = added.count == 1 ? "A new skill: \(names)" : "\(added.count) new skills"
+            content.body = (added.count == 1 ? "" : names + ". ")
+                + "From \(origins.count == 1 ? origins.first! : "\(origins.count) of your sources"). See what \(added.count == 1 ? "it is" : "they are") for in Skillori."
+            return content
+        }
+        let sources = Dictionary(grouping: new, by: \.source)
         if sources.count == 1, let (source, skills) = sources.first {
             content.title = skills.count == 1 ? "An update for 1 skill" : "Updates for \(skills.count) skills"
             content.body = "\(source) has changed. Review it in Skillori."
@@ -122,12 +137,14 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             let names = sources.keys.sorted().prefix(3).joined(separator: ", ")
             content.body = "From \(sources.count) sources: \(names)\(sources.count > 3 ? " and more" : ""). Review them in Skillori."
         }
-        content.threadIdentifier = Self.updatesID
+        if !added.isEmpty {
+            content.body += added.count == 1 ? " Also new: \(names)." : " Also \(added.count) new skills."
+        }
         return content
     }
 
     /// How an update run ended, when the reader was not looking at Skillori.
-    func runEnded(names: [String], phase: UpdateRunner.Phase, recordOnly: Bool = false) {
+    func runEnded(names: [String], phase: UpdateRunner.Phase, recordOnly: Bool = false, added: Bool = false) {
         guard isEnabled, let center, NSApp.keyWindow == nil else { return }
         let content = UNMutableNotificationContent()
         let what = names.count == 1 ? names[0] : "\(names.count) skills"
@@ -135,11 +152,14 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         case .succeeded where recordOnly:
             content.title = "Record updated for \(what)"
             content.body = "The installer’s lock file names the source’s current version again. The files are as they were."
+        case .succeeded where added:
+            content.title = "Added \(what)"
+            content.body = "The installer finished. Start a new agent session to load \(names.count == 1 ? "it" : "them")."
         case .succeeded:
             content.title = "Updated \(what)"
             content.body = "The installer finished. Agents may need a new session to load the new version."
         case .failed(let reason):
-            content.title = "Could not update \(what)"
+            content.title = "Could not \(added ? "add" : "update") \(what)"
             content.body = reason
         default:
             return

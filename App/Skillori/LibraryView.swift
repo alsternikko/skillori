@@ -163,8 +163,8 @@ struct LibraryView: View {
         let todos = Assist.todos(store)
         // What changes the block's height: lines coming and going, a run unfolding under its line,
         // and what the installer prints. The doors below move with it.
-        let shape = todos.map { $0.id + ($0.command == nil ? "" : "+") } + Assist.notices(store).map(\.id)
-            + [String(store.updater.lastLines(3).count)]
+        let shape = todos.map { $0.id + ($0.command == nil && $0.adding == nil ? "" : "+") } + Assist.notices(store).map(\.id)
+            + [String(store.updater.lastLines(3).count), String(store.adder.lastLines(3).count)]
         return ScrollView {
             VStack(spacing: 6) {
                 if store.inventory != nil { today(todos) }
@@ -190,7 +190,7 @@ struct LibraryView: View {
     /// do it says so, in the resting light.
     private func today(_ todos: [Todo]) -> some View {
         let notices = Assist.notices(store)
-        let updates = todos.contains { $0.id.hasPrefix("skills:") || $0.id.hasPrefix("plugins:") || $0.id.hasPrefix("receipt:") }
+        let updates = todos.contains { $0.id.hasPrefix("skills:") || $0.id.hasPrefix("plugins:") || $0.id.hasPrefix("receipt:") || $0.id.hasPrefix("new") }
         let real: Tone = todos.isEmpty ? .rest : updates ? .new : .attention
         let tone = shownTone ?? real
         // A receipt is not a thing to do, so it isn't counted; while it shows, the title waits.
