@@ -92,6 +92,15 @@ enum DebugSelfTest {
             let stopped = await Shell.run(script: "sleep 30", timeout: 20, control: stopper)
             check("Stop ends a running command at once", stopper.wasStopped && Date().timeIntervalSince(stopStart) < 5,
                   "status \(stopped)")
+            // One control runs several commands in a row: an earlier command's timer must not end a later one.
+            let shared = ShellControl()
+            _ = await Shell.run(script: "true", timeout: 1, control: shared)
+            let longer = await Shell.run(script: "sleep 2", timeout: 20, control: shared)
+            check("an earlier command's time limit does not stop the next command", longer == 0 && !shared.didTimeOut,
+                  "status \(longer), timed out \(shared.didTimeOut)")
+            let limited = ShellControl()
+            let limitedStatus = await Shell.run(script: "sleep 30", timeout: 1, control: limited)
+            check("a command that runs past its own time limit is stopped", limited.didTimeOut, "status \(limitedStatus)")
             var chunks = UTF8Chunks()
             let euro = Data("€".utf8)
             let joined = chunks.text(from: euro.prefix(2)) + chunks.text(from: euro.suffix(1))

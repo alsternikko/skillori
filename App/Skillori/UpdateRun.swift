@@ -25,10 +25,17 @@ final class ShellControl: @unchecked Sendable {
     /// Stops the command and the processes it started (npx starts node, node starts git).
     func stop() { end(timedOut: false) }
 
-    fileprivate func timeOut() { end(timedOut: true) }
+    /// Stops `process` because its time ran out. One control serves several commands in a row
+    /// (the npx check, then the installer), so a timer only acts while its own command is the
+    /// one running: the 20-second check's timer once ended an installer that was still cloning.
+    fileprivate func timeOut(_ process: Process) {
+        guard process.isRunning else { return }
+        end(timedOut: true, only: process)
+    }
 
-    private func end(timedOut: Bool) {
+    private func end(timedOut: Bool, only expected: Process? = nil) {
         let running: Process? = lock.withLock {
+            if let expected, self.process !== expected { return nil }
             stopped = true
             if timedOut { self.timedOut = true }
             return process
@@ -143,7 +150,9 @@ enum Shell {
                 continuation.resume(returning: -1)
                 return
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { control.timeOut() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak process] in
+                if let process { control.timeOut(process) }
+            }
         }
     }
 }
