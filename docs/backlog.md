@@ -102,7 +102,7 @@ Kvar som idéer: att ta emot ett sådant kommando i Skillori (klistra in, kryssa
 
 ## Nya skills hos en källa
 
-**✅ byggt (17 december, inte släppt):** Skillori säger till när en källa du redan har skills från får en ny. Förut jämfördes bara det som redan var installerat, så `ui-research` hos `emilkowalski/skills` märktes inte.
+**✅ släppt i 0.2.39:** Skillori säger till när en källa du redan har skills från får en ny. Förut jämfördes bara det som redan var installerat, så `ui-research` hos `emilkowalski/skills` märktes inte.
 
 - **Vad som är nytt:** listan över källans filer hämtas redan vid varje kontroll. Den första fullständiga listan är utgångsläget och ger ingen nyhet. Därefter är en skill ny om dess mappnamn inte har setts i källan förut. En flyttad skill, eller en som försvinner och kommer tillbaka, räknas inte, och inte heller det som dyker upp för att källan bytt gren eller flyttat sina mappar. Listor som GitHub kapar (`antigravity-awesome-skills`, över 11 000 `SKILL.md`) ger aldrig nyheter.
 - **Vilka skills en källa har** läses med samma regel som `discoverSkills` i `npx skills` 1.7.6 (`SkillListing`), utom att agenters egna mappar (`.claude/skills`) bara räknas när källan inte har några skills på annat håll. Känt och lämnat: mappar som bara pekas ut av ett plugin-manifest i källan missas om den också har en `skills`-mapp.
@@ -111,6 +111,14 @@ Kvar som idéer: att ta emot ett sådant kommando i Skillori (klistra in, kryssa
 - **Att lägga till** kör `add <owner/repo/mapp> -s <namn>` för de agenter som minst hälften av dina skills från källan finns i. Installeraren tömmer mappen den skriver till, och mappen får sitt namn av `SKILL.md`. Därför läses filen på nytt vid trycket, och finns något redan under det namnet läggs den inte till. Namnet skickas med så att installeraren stannar om den läser ett annat än det som kontrollerades.
 - **Privata källor:** namnen på deras skills sparas inte på disken, bara märken (hashar) av det som setts.
 - `SKILL.md` för en ny skill, och för dem som visas på källans sida, läses hos GitHub för att visa vad den är till för.
+
+**Hur mycket du hör per källa (✅ byggt 21 december, inte släppt).** Alla källor är inte samlingar man följer. Hos Anthropic eller coreyhaines31 har man oftast plockat en skill av många, och de lägger till nya som inte har med dem att göra. Därför har varje källa ett av tre lägen, som väljs på källans sida:
+
+- **Notify:** notis, rad i "Things for you" och rad i panelen, som i 0.2.39.
+- **Quiet:** bara en markering på källans sida (New) och i biblioteket ("1 new"). Ingen notis, och det som kom medan källan var tyst räknas som berättat, så den ger ingen notis senare om den sätts till Notify.
+- **Off:** nya skills räknas inte alls, och det som kommer medan källan är av räknas inte heller senare. Uppdateringar av dina egna skills därifrån kontrolleras som vanligt.
+
+Tills du väljer sätts läget av hur stor del av källan du har: minst hälften ger Notify, annars Quiet (`SourceWatch.usual`). Det som är nytt just nu räknas inte in, annars skulle en nyhet själv kunna tysta sin källa, och läget visas inte förrän källan har gett en hel lista. Ditt val sparas i källans katalog och gäller sedan, vad du än lägger till eller tar bort. Sidan säger varför läget sattes när du inte valt själv. Idé för senare: räkna en ny skill som nära dina om den ligger i samma grupp i källans marketplace-fil.
 
 Provas med `SKILLORI_NEWS_PROBE` (`App/Skillori/DebugNewsProbe.swift`) i ett tillfälligt HOME, med riktiga GitHub och riktiga installeraren.
 

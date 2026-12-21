@@ -1237,12 +1237,15 @@ final class InventoryStore {
         } + pluginUpdates.compactMap { plugin -> Notifier.Found? in
             guard case .updateAvailable(let upstream) = pluginReadings[plugin.id]?.state else { return nil }
             return Notifier.Found(key: "plugin:" + plugin.id, source: "\(plugin.app) plugin \(plugin.name)", upstream: upstream)
-        } + sourceNews.flatMap { source, skills in
-            skills.map { Notifier.Found(key: "new:" + source.id, source: source.name, upstream: $0.subpath, newSkill: $0.title) }
-        }
+        } + sourceNews.flatMap(Self.newSkills)
         // A private source that has not answered since the start still has what was told about it.
         let silent = catalogs.filter { $0.value.isPrivate && !$0.value.isListed }.keys.map { "new:" + $0 + "@" }
-        Notifier.shared.updatesFound(found, keeping: silent)
+        // What came to a quiet source counts as told: turned up later, it is no reason for a notification.
+        Notifier.shared.updatesFound(found, quiet: quietNews.flatMap(Self.newSkills), keeping: silent)
+    }
+
+    private static func newSkills(_ source: FollowedSource, _ skills: [OfferedSkill]) -> [Notifier.Found] {
+        skills.map { Notifier.Found(key: "new:" + source.id, source: source.name, upstream: $0.subpath, newSkill: $0.title) }
     }
 
     /// Reads this Mac again and then asks the sources, whatever the age of the last answer.

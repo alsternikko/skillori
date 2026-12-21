@@ -102,19 +102,58 @@ extension InventoryStore {
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
+    /// How much the reader hears about new skills at this source: what they chose, or else what
+    /// their share of its skills says.
+    func watch(for followed: FollowedSource) -> SourceWatch {
+        if let chosen = followed.catalog?.watch { return chosen }
+        return usualWatch(for: followed)
+    }
+
+    /// What a source is set to until the reader chooses.
+    func usualWatch(for followed: FollowedSource) -> SourceWatch {
+        let (have, total) = share(of: followed)
+        return SourceWatch.usual(have: have, of: total)
+    }
+
+    /// How many of the source's skills the reader has, of how many it offers. What is new there
+    /// now is left out, or news would tip its own source over to quiet the moment it comes; and
+    /// so is what is read later, such as which skills are hidden, so looking at the page changes nothing.
+    func share(of followed: FollowedSource) -> (have: Int, total: Int) {
+        guard let catalog = followed.catalog, catalog.isListed else { return (0, 0) }
+        let fresh = Set(catalog.unsettled.map(\.subpath))
+        let offered = catalog.offered.filter { !fresh.contains($0.subpath) }
+        let isInstalled = installedTest(for: followed)
+        return (offered.filter(isInstalled).count, offered.count)
+    }
+
+    /// The reader's choice for a source. Turned off, what is new there now is news no more, and
+    /// so is what comes while it is off.
+    func setWatch(_ watch: SourceWatch, for id: String) {
+        guard catalogs[id] != nil else { return }
+        catalogs[id]?.watch = watch
+        if watch == .off, let unsettled = catalogs[id]?.unsettled { catalogs[id]?.settle(unsettled) }
+        save()
+    }
+
     /// The source's skills that turned up since Skillori first looked, and that can be added. The
     /// others are left out: there would be nothing to do about the news.
     func news(from followed: FollowedSource) -> [OfferedSkill] {
-        guard checksEnabled, let catalog = followed.catalog, catalog.hasNews else { return [] }
+        guard checksEnabled, let catalog = followed.catalog, catalog.hasNews, watch(for: followed) != .off else { return [] }
         let isInstalled = installedTest(for: followed), target = addTarget(for: followed)
         return catalog.news.filter { !isInstalled($0) && !isNameTaken($0) && canAdd($0, from: followed, to: target) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    /// Every source with new skills.
-    var sourceNews: [(source: FollowedSource, skills: [OfferedSkill])] {
+    /// Every source with new skills the reader wants to be told about.
+    var sourceNews: [(source: FollowedSource, skills: [OfferedSkill])] { news(where: .notify) }
+
+    /// Sources with new skills that are only marked where the source is shown.
+    var quietNews: [(source: FollowedSource, skills: [OfferedSkill])] { news(where: .quiet) }
+
+    private func news(where wanted: SourceWatch) -> [(source: FollowedSource, skills: [OfferedSkill])] {
         guard checksEnabled, catalogs.values.contains(where: \.hasNews) else { return [] }
-        return followedSources.map { ($0, news(from: $0)) }.filter { !$0.1.isEmpty }
+        return followedSources.filter { $0.catalog?.hasNews == true && watch(for: $0) == wanted }
+            .map { ($0, news(from: $0)) }.filter { !$0.1.isEmpty }
     }
 
     /// Another skill of the reader's has the name the installer would give this one.
@@ -155,6 +194,10 @@ extension InventoryStore {
             catalogs = catalogs.filter { ids.contains($0.key) }
         }
         settleInstalled()
+        // Nothing is kept for later from a source that is off: turned on again, it starts from now.
+        for source in followedSources where source.catalog?.watch == .off {
+            if let unsettled = source.catalog?.unsettled, !unsettled.isEmpty { catalogs[source.id]?.settle(unsettled) }
+        }
         let unread = followedSources.flatMap { source in
             (source.catalog?.unsettled ?? []).filter { $0.detail == nil }.prefix(Self.readsPerCheck).map { (source.id, $0) }
         }

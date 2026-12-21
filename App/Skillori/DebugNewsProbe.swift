@@ -51,8 +51,13 @@ enum DebugNewsProbe {
             let missing = store.missing(from: source)
             check("first: lists what is not here", missing.contains { $0.folderName == "ui-research" }, "\(missing.count) missing, \(had) here")
             check("first: no news", store.sourceNews.isEmpty && todo() == nil)
+            let share = store.share(of: source)
+            check("first: a source picked a few from starts quiet", store.watch(for: source) == .quiet, "\(share.have) of \(share.total)")
             for skill in missing { await store.describe(skill, in: id) }
+            check("first: reading the page leaves it so", store.share(of: source) == share && store.watch(for: source) == .quiet)
             picture("1-source", [.source(id)], height: 1300)
+            // The rest is about being told, which a source the reader follows is set to.
+            store.setWatch(.notify, for: id)
 
             // 2. One it has added since.
             forget(["ui-research"])
@@ -67,6 +72,30 @@ enum DebugNewsProbe {
             picture("2-mine", [.mine])
             DebugSnapshots.picture(MenuPanel().environment(store).frame(width: StatusPanelController.panelWidth), size: CGSize(width: 420, height: 560),
                                    to: out.appendingPathComponent("2-panel.png"))
+
+            // 2b. Quiet: marked where the source is shown, and nowhere else.
+            store.setWatch(.quiet, for: id)
+            let mine = Assist.mine(store).filter { store.followedSource(of: $0.primary)?.id == id }
+            let chip = Assist.note(forSource: mine, store: store)?.text
+            check("quiet: no line, no panel line", todo() == nil && !PanelModel.skills(from: store).rows.contains { $0.id.contains("New skill:") })
+            check("quiet: marked on the page and in the library", news() == ["ui-research"] && chip == "1 new", chip ?? "-")
+            check("quiet: kept from notifications", store.quietNews.map(\.source.id) == [id] && store.sourceNews.isEmpty)
+            // News is not counted in what a source starts with: it can't quiet itself.
+            store.catalogs[id]?.watch = nil
+            let now = store.followedSource(id).map { store.share(of: $0) } ?? (have: 0, total: 0)
+            check("quiet: the new one is not counted in what it starts with", now.have == share.have && now.total == share.total - 1,
+                  "\(now.have) of \(now.total)")
+            store.setWatch(.quiet, for: id)
+            picture("2b-quiet-source", [.source(id)])
+            // Off: not counted, and what was new is no longer.
+            store.setWatch(.off, for: id)
+            check("off: nothing new anywhere", news().isEmpty && store.quietNews.isEmpty && store.catalogs[id]?.unsettled.isEmpty == true)
+            store.setWatch(.notify, for: id)
+            check("off: turned on again, it starts from now", news().isEmpty)
+            forget(["ui-research"])
+            await store.checkSources(force: true)
+            await settle()
+            check("notify: told again about what comes", news() == ["ui-research"] && todo() != nil, news().joined(separator: ", "))
 
             // 3. Add, as the button does.
             guard let line = todo(), case .addSkills(let skills, let from) = line.act else { check("add: the line has the button", false); NSApp.terminate(nil); return }

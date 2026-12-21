@@ -62,11 +62,14 @@ struct SourceSkillsPage: View {
                 Text(source.name).font(TypeRole.sans(24, .medium)).tracking(-0.4).lineLimit(1).truncationMode(.middle)
                 Text(summary(source, mine: mine, missing: missing))
                     .font(TypeRole.sans(13)).foregroundStyle(Palette.ink2)
+                // Not before the list is in: what it starts with depends on it.
+                if source.catalog?.isListed == true { watchRow(source).padding(.top, 8) }
             }
             Spacer(minLength: 12)
             if !news.isEmpty {
                 Button("Skip new") { store.passOn(news, from: id) }.buttonStyle(PillButtonStyle())
-                    .help("Takes \(news.count == 1 ? "it" : "them") off your list of things to do")
+                    .help(store.watch(for: source) == .notify ? "Takes \(news.count == 1 ? "it" : "them") off your list of things to do"
+                          : "Stops marking \(news.count == 1 ? "it" : "them") as new")
             }
             if let url = source.source.webURL() {
                 Button("Open source") { NSWorkspace.shared.open(url) }.buttonStyle(PillButtonStyle())
@@ -74,6 +77,51 @@ struct SourceSkillsPage: View {
         }
         .padding(EdgeInsets(top: 18, leading: 20, bottom: 18, trailing: 18))
         .background(Palette.card, in: RoundedRectangle(cornerRadius: Radius.block, style: .circular))
+    }
+
+    /// How much the reader hears about new skills here, with the three choices.
+    private func watchRow(_ source: FollowedSource) -> some View {
+        let current = store.watch(for: source)
+        return HStack(spacing: 6) {
+            LabelText("New skills").foregroundStyle(Palette.ink2).padding(.trailing, 4)
+            ForEach(SourceWatch.allCases, id: \.self) { watch in
+                Button(Self.title(of: watch)) { store.setWatch(watch, for: id) }
+                    .buttonStyle(PillButtonStyle(prominent: watch == current, compact: true))
+                    .help(Self.meaning(of: watch))
+                    .accessibilityHint(Self.meaning(of: watch))
+                    .accessibilityAddTraits(watch == current ? [.isButton, .isSelected] : .isButton)
+            }
+            Text(watchNote(source, current)).font(TypeRole.sans(12)).foregroundStyle(Palette.ink3)
+                .lineLimit(2).padding(.leading, 6)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("New skills")
+    }
+
+    private static func title(of watch: SourceWatch) -> String {
+        switch watch {
+        case .notify: "Notify"
+        case .quiet: "Quiet"
+        case .off: "Off"
+        }
+    }
+
+    private static func meaning(of watch: SourceWatch) -> String {
+        switch watch {
+        case .notify: "A notification and a line among your things to do when it adds a skill."
+        case .quiet: "Marked here and in your library. No notification."
+        case .off: "Not counted. Your skills from here are still checked for updates."
+        }
+    }
+
+    /// What the choice means, and why Skillori picked it when the reader has not.
+    private func watchNote(_ source: FollowedSource, _ current: SourceWatch) -> String {
+        let meaning = Self.meaning(of: current)
+        guard source.catalog?.watch == nil else { return meaning }
+        let (have, total) = store.share(of: source)
+        guard total > 0 else { return meaning }
+        let why = current == .notify ? "you have half or more of its skills" : "you picked \(have) of its \(total)"
+        return meaning + " Set for you, since \(why)."
     }
 
     private func summary(_ source: FollowedSource, mine: Int, missing: Int) -> String {

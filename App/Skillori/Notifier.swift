@@ -84,11 +84,12 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// Revisions told about are remembered, so a restart does not repeat them. Nothing counts as
     /// told while macOS does not show Skillori's notifications (its question unanswered, or
     /// answered no): once it does, the next check tells about everything that is waiting.
-    func updatesFound(_ found: [Found], keeping silent: [String] = []) {
+    /// `quiet` is noted as told without telling.
+    func updatesFound(_ found: [Found], quiet: [Found] = [], keeping silent: [String] = []) {
         guard isEnabled, let center else {
             // The reader turned notifications off in Settings: what is there now is old news if
             // they turn them on again.
-            _ = remember(found, keeping: silent)
+            _ = remember(found + quiet, keeping: silent)
             return
         }
         Task { @MainActor in
@@ -97,7 +98,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 UserDefaults.standard.removeObject(forKey: Self.toldKey)
                 return
             }
-            let new = remember(found, keeping: silent)
+            let hushed = Set(quiet.map(\.token))
+            let new = remember(found + quiet, keeping: silent).filter { !hushed.contains($0.token) }
             guard !new.isEmpty else { return }
             try? await center.add(UNNotificationRequest(identifier: Self.updatesID, content: Self.content(for: new), trigger: nil))
         }

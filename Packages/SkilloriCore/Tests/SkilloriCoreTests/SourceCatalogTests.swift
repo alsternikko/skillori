@@ -159,6 +159,33 @@ import Testing
         #expect(saved.unsettled.map(\.folderName) == ["secret-b"])
     }
 
+    // MARK: How much the reader hears
+
+    @Test(arguments: [(23, 23, SourceWatch.notify), (15, 15, .notify), (1, 2, .notify), (1, 1, .notify), (0, 0, .notify),
+                      (2, 20, .quiet), (1, 53, .quiet), (3, 23, .quiet), (5, 3, .notify)])
+    func aSourceStartsByWhatTheReaderHasOfIt(_ have: Int, _ total: Int, _ watch: SourceWatch) {
+        #expect(SourceWatch.usual(have: have, of: total) == watch)
+    }
+
+    @Test func theReadersChoiceIsSavedPrivateOrNot() throws {
+        for isPrivate in [false, true] {
+            var catalog = SourceCatalog()
+            catalog.take(tree(["skills/a"]), of: source, isPrivate: isPrivate, at: .now)
+            #expect(try JSONDecoder().decode(SourceCatalog.self, from: JSONEncoder().encode(catalog)).watch == nil)
+            catalog.watch = .off
+            #expect(try JSONDecoder().decode(SourceCatalog.self, from: JSONEncoder().encode(catalog)).watch == .off)
+        }
+    }
+
+    @Test func aChoiceFromALaterVersionIsNoChoice() throws {
+        var catalog = SourceCatalog()
+        catalog.take(tree(["skills/a"]), of: source, at: .now)
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(catalog)) as! [String: Any]
+        json["watch"] = "loud"
+        let saved = try JSONDecoder().decode(SourceCatalog.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(saved.watch == nil && saved.isListed)
+    }
+
     @Test func readsNameAndSummaryAsPlainText() {
         let file = "---\nname: ui-research\ndescription: >\n  Research a UI\n  question.\u{1B}[31m\nmetadata:\n  internal: false\n---\nBody"
         let detail = OfferedSkill.Detail(skillFile: Data(file.utf8), folderName: "x")

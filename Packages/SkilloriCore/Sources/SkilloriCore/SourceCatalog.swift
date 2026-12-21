@@ -147,6 +147,24 @@ public enum SkillListing {
     private static let skipped: Set<String> = ["node_modules", ".git", "dist", "build", "__pycache__"]
 }
 
+/// How much the reader hears about new skills at a source. Updates of the skills they have are
+/// checked whatever this says.
+public enum SourceWatch: String, Codable, CaseIterable, Sendable {
+    /// A notification, and a line among the things to do.
+    case notify
+    /// Marked on the source's page and in the library, and nothing more.
+    case quiet
+    /// Not counted.
+    case off
+
+    /// What a source starts with. One the reader has most of is one they follow, and they want
+    /// to hear about it; one they took a few from is a shelf they picked from, which may grow
+    /// all the time with things they never asked for.
+    public static func usual(have: Int, of total: Int) -> SourceWatch {
+        total == 0 || min(have, total) * 2 >= total ? .notify : .quiet
+    }
+}
+
 /// What Skillori knows about the skills of one source the reader has skills from: those it has
 /// now, and which of them came after Skillori first looked.
 ///
@@ -175,6 +193,8 @@ public struct SourceCatalog: Codable, Equatable, Sendable {
     /// The folders of the skills in `offered` that are new, worked out from the marks when
     /// either changes: it is asked for every time a page is drawn.
     private var newFolders: Set<String> = []
+    /// How much the reader chose to hear about new skills here. Nil until they choose.
+    public var watch: SourceWatch?
 
     public init() {}
 
@@ -260,7 +280,7 @@ public struct SourceCatalog: Codable, Equatable, Sendable {
     }
     #endif
 
-    private enum CodingKeys: String, CodingKey { case offered, isListed, isCutShort, isPrivate, fresh, known, ref, place }
+    private enum CodingKeys: String, CodingKey { case offered, isListed, isCutShort, isPrivate, fresh, known, ref, place, watch }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -272,6 +292,7 @@ public struct SourceCatalog: Codable, Equatable, Sendable {
         known = try values.decodeIfPresent(Set<String>.self, forKey: .known)
         ref = try values.decodeIfPresent(String.self, forKey: .ref)
         place = try values.decodeIfPresent(SkillListing.Place.self, forKey: .place)
+        watch = try? values.decodeIfPresent(SourceWatch.self, forKey: .watch)
         findNew()
     }
 
@@ -285,6 +306,7 @@ public struct SourceCatalog: Codable, Equatable, Sendable {
         try values.encodeIfPresent(known, forKey: .known)
         try values.encodeIfPresent(ref, forKey: .ref)
         try values.encodeIfPresent(place, forKey: .place)
+        try values.encodeIfPresent(watch, forKey: .watch)
     }
 }
 
