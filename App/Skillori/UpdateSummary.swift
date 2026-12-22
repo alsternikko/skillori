@@ -168,7 +168,7 @@ struct UpdateSummaryView: View {
         }
         if !upkeep.isEmpty {
             secondary((told.isEmpty ? "Only marked as upkeep: " : "Marked as upkeep: ")
-                + upkeep.prefix(4).map { "“\($0.text.title)”" }.joined(separator: ", ") + (upkeep.count > 4 ? " and \(upkeep.count - 4) more" : "") + ".")
+                + upkeep.prefix(4).map { ShownText.quoted($0.text.title, limit: 200) }.joined(separator: ", ") + (upkeep.count > 4 ? " and \(upkeep.count - 4) more" : "") + ".")
         }
     }
 

@@ -4,20 +4,37 @@ import Foundation
 /// no hidden characters, no piles of accents, and cut with an ellipsis.
 public enum ShownText {
     public static func clean(_ text: String, limit: Int) -> String {
+        let (seen, isCut) = visible(text, limit: limit * 8 + 64)
+        let plain = seen.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return plain.count > limit || isCut ? plain.prefix(limit).trimmingCharacters(in: .whitespaces) + "…" : plain
+    }
+
+    /// Text in quotation marks that it can't end by itself, so it never passes for Skillori's own words.
+    public static func quoted(_ text: String, limit: Int) -> String {
+        "“" + String(clean(text, limit: limit).map { "“”„‟\"＂〝〞〟".contains($0) ? "'" : $0 }) + "”"
+    }
+
+    /// The text without hidden characters and piles of accents, line breaks kept. Hidden ones
+    /// don't count towards `limit`, or a row of them could hide what follows; `isCut` is whether
+    /// anything was left unread.
+    static func visible(_ text: String, limit: Int) -> (text: String, isCut: Bool) {
         var kept = String.UnicodeScalarView()
-        var marks = 0
-        // More than this can't end up within the limit, but could take long to go through.
-        for scalar in text.unicodeScalars.prefix(limit * 8 + 64) {
+        var marks = 0, count = 0, looked = 0
+        for scalar in text.unicodeScalars {
+            looked += 1
+            guard count < limit, looked <= 200_000 else { return (String(kept), true) }
             switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator: kept.append(" "); marks = 0
+            case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator:
+                marks = 0
+                if scalar == "\n" || scalar == "\r" { kept.append(scalar); count += 1; continue }
+                if kept.last != " " { kept.append(" "); count += 1 }
             case .nonspacingMark, .enclosingMark:
                 marks += 1
-                if marks <= 4 { kept.append(scalar) }
-            default: kept.append(scalar); marks = 0
+                if marks <= 4 { kept.append(scalar); count += 1 }
+            default: kept.append(scalar); marks = 0; count += 1
             }
         }
-        let plain = String(kept).split(separator: " ").joined(separator: " ")
-        return plain.count > limit ? plain.prefix(limit).trimmingCharacters(in: .whitespaces) + "…" : plain
+        return (String(kept), false)
     }
 }
 
@@ -51,9 +68,9 @@ public struct CommitNote: Sendable, Equatable {
 
     /// `skill` is the skill's name or folder, which a title may start with: `find-references: …`.
     public init(message: String, skill: String) {
-        let looked = message.unicodeScalars.prefix(Self.maxScalars)
-        var isCut = looked.endIndex != message.unicodeScalars.endIndex
-        var lines = String(looked).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { line in
+        let looked = ShownText.visible(message, limit: Self.maxScalars)
+        var isCut = looked.isCut
+        var lines = looked.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { line in
             if line.count > Self.maxLine { isCut = true }
             return line.prefix(Self.maxLine).trimmingCharacters(in: .whitespaces)
         }
@@ -70,7 +87,7 @@ public struct CommitNote: Sendable, Equatable {
         }
         // GitHub's own words for a merge; what the author called it comes under them.
         if subject.hasPrefix("Merge pull request ") || subject.hasPrefix("Merge branch ") {
-            if case .paragraph(let own)? = parts.first {
+            if subject.hasPrefix("Merge pull"), case .paragraph(let own)? = parts.first {
                 heading = Self.heading(own, skill: skill)
                 parts.removeFirst()
             } else {
@@ -141,7 +158,8 @@ public struct CommitNote: Sendable, Equatable {
         var isOpen = false, isCode = false
         func isRule(_ line: String) -> Bool { line.count > 2 && line.allSatisfy { $0 == "-" || $0 == "=" || $0 == "*" } }
         for line in lines {
-            if line.hasPrefix("```") || line.hasPrefix("~~~") { isCode.toggle(); isOpen = false; continue }
+            // A fence, not a line with its code on it.
+            if line.hasPrefix("~~~") || (line.hasPrefix("```") && !line.drop { $0 == "`" }.contains("`")) { isCode.toggle(); isOpen = false; continue }
             if line.isEmpty || (!isCode && isRule(line)) { isOpen = false; continue }
             // Lines of code stand on their own.
             if isCode { parts.append(.paragraph(line)); continue }
@@ -198,11 +216,13 @@ public struct CommitNote: Sendable, Equatable {
         let lower = line.lowercased()
         if ["co-authored-by:", "signed-off-by:", "reviewed-by:", "acked-by:", "tested-by:", "reported-by:", "approved-by:", "change-id:",
             "claude-session:"].contains(where: lower.hasPrefix) { return true }
-        if lower.contains("generated with [") || lower.contains("generated by [") { return true }
+        // Signed by a tool, perhaps after an emoji. In a list it is something the author says.
+        let words = lower.drop { !$0.isLetter }
+        if point(line) == nil, words.hasPrefix("generated with [") || words.hasPrefix("generated by [") { return true }
         // An issue's number or address alone.
-        let words = lower.split(whereSeparator: \.isWhitespace)
-        guard words.count == 2, ["ref", "refs", "close", "closes", "fix", "fixes", "resolves"].contains(words[0].trimmingCharacters(in: [":"])) else { return false }
-        return words[1].hasPrefix("#") || words[1].hasPrefix("https://")
+        let pair = lower.split(whereSeparator: \.isWhitespace)
+        guard pair.count == 2, ["ref", "refs", "close", "closes", "fix", "fixes", "resolves"].contains(pair[0].trimmingCharacters(in: [":"])) else { return false }
+        return pair[1].hasPrefix("#") || pair[1].hasPrefix("https://")
     }
 }
 
@@ -224,8 +244,9 @@ public struct SkillFacts: Sendable, Equatable {
     public var description: Change<String>?
     /// The other settings that differ, by name.
     public var settings: [Setting] = []
-    /// The part above the instructions differs in some way.
+    /// The part above the instructions differs in some way, and in some way the settings here don't tell.
     public var topDiffers = false
+    public var topDiffersOtherwise = false
     /// Words in the instructions, without the settings, where they differ.
     public var words: Change<Int>?
     /// Headings only the newer or only the older instructions have.
@@ -250,11 +271,12 @@ public struct SkillFacts: Sendable, Equatable {
         if let before, let after {
             let (old, new) = (Self.split(before), Self.split(after))
             topDiffers = old.top != new.top
-            if topDiffers { readTop(before, after) }
+            if topDiffers { readTop(before, after, Self.settings(old.top), Self.settings(new.top)) }
             if old.body != new.body { words = Change(before: Self.wordCount(old.body), after: Self.wordCount(new.body)) }
             let (here, there) = (Self.sections(old.body), Self.sections(new.body))
-            newSections = there.filter { !here.contains($0) }
-            goneSections = here.filter { !there.contains($0) }
+            let (known, kept) = (Set(here), Set(there))
+            newSections = there.filter { !known.contains($0) }
+            goneSections = here.filter { !kept.contains($0) }
         }
         let named = newTexts.reduce(into: Set<String>()) { $0.formUnion(Self.hosts(in: $1)) }
         if let knownNames {
@@ -264,17 +286,51 @@ public struct SkillFacts: Sendable, Equatable {
         }
     }
 
-    private mutating func readTop(_ before: String, _ after: String) {
-        let (old, new) = (SkillFrontmatter.parse(before), SkillFrontmatter.parse(after))
+    private mutating func readTop(_ before: String, _ after: String, _ old: [String: String], _ new: [String: String]) {
         func shown(_ text: String?, _ limit: Int) -> String { ShownText.clean(text ?? "", limit: limit) }
         // Compared whole; where only a part past the cut or a hidden character differs, that is said instead.
-        let (was, now) = (shown(old.description, 1_200), shown(new.description, 1_200))
-        if was != now { description = Change(before: was, after: now) }
-        for name in Set(old.fields.keys).union(new.fields.keys).sorted() where old.fields[name] != new.fields[name] {
-            guard name.count <= 40, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { continue }
-            if name == "description", description != nil { continue }
-            settings.append(Setting(name: name, before: old.fields[name].map { shown($0, 80) }, after: new.fields[name].map { shown($0, 80) }))
+        let (was, now) = (SkillFrontmatter.parse(before).description, SkillFrontmatter.parse(after).description)
+        if shown(was, 1_200) != shown(now, 1_200) { description = Change(before: shown(was, 1_200), after: shown(now, 1_200)) }
+        var isTold = false
+        for name in Set(old.keys).union(new.keys).sorted() where old[name] != new[name] {
+            guard !name.isEmpty, name.count <= 40, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
+                topDiffersOtherwise = true
+                continue
+            }
+            if name == "description" {
+                if description != nil { isTold = true; continue }
+                // Written in another way, with the same words.
+                if was == now { topDiffersOtherwise = true; continue }
+            }
+            isTold = true
+            settings.append(Setting(name: name, before: old[name], after: new[name]))
         }
+        if !isTold { topDiffersOtherwise = true }
+    }
+
+    /// The settings at the top as they are written, by name: each with every line that belongs to
+    /// it, also lists that aren't indented. What belongs to none is under the empty name. Unlike
+    /// `SkillFrontmatter`, nothing is left out, so no difference goes unseen.
+    static func settings(_ top: String) -> [String: String] {
+        var settings: [String: [String]] = [:]
+        var name = ""
+        for line in top.split(whereSeparator: \.isNewline) {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.isEmpty || text == "---" { continue }
+            if let first = line.first, !first.isWhitespace, first != "-", first != "#", let colon = line.firstIndex(of: ":") {
+                name = unquoted(line[..<colon].trimmingCharacters(in: .whitespaces))
+                let value = unquoted(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+                settings[name, default: []] += value.isEmpty ? [] : [value]
+            } else {
+                settings[text.hasPrefix("#") ? "" : name, default: []].append(text)
+            }
+        }
+        return settings.mapValues { $0.joined(separator: " ") }
+    }
+
+    private static func unquoted(_ text: String) -> String {
+        guard text.count > 1, let mark = text.first, mark == "\"" || mark == "'", text.last == mark else { return text }
+        return String(text.dropFirst().dropLast())
     }
 
     /// How much longer the instructions are, in whole percent; negative when shorter. Nil when
@@ -343,17 +399,20 @@ public struct SkillFacts: Sendable, Equatable {
     /// this Mac and its own network.
     public static func hosts(in text: String) -> Set<String> {
         var hosts = Set<String>()
-        for match in text.matches(of: /https?:\/\/([^\s\/?#"'`<>()\\,;|]{1,300})/.ignoresCase()) {
+        for match in text.matches(of: /https?:\/\/([^\s\/?#\\"'`<>]{1,300})/.ignoresCase()) {
             // What stands before an @ is a name to sign in with, whatever it looks like.
-            var host = (match.output.1.split(separator: "@", omittingEmptySubsequences: false).last ?? "").lowercased()
-            if let colon = host.firstIndex(of: ":") { host = String(host[..<colon]) }
-            host = host.trimmingCharacters(in: CharacterSet(charactersIn: ".}]*_!"))
+            let place = (match.output.1.split(separator: "@", omittingEmptySubsequences: false).last ?? "").lowercased()
+            let run = place.prefix { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_" }
+            // Part of the name is filled in when it is used, so what it is can't be told.
+            if let next = place.dropFirst(run.count).first, "${%*[".contains(next) { continue }
+            var parts = run.split(separator: ".").map(String.init)
+            // Chinese and Japanese go on right after an address, without a space.
+            if let top = parts.last, top.first?.isASCII == true { parts[parts.count - 1] = String(top.prefix(while: \.isASCII)) }
+            var host = parts.joined(separator: ".").trimmingCharacters(in: CharacterSet(charactersIn: ".-_"))
             if host.hasPrefix("www.") { host = String(host.dropFirst(4)) }
-            let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-            guard parts.count > 1, host.count <= 100, let top = parts.last,
-                  parts.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.allSatisfy { $0 == "-" || CharacterSet.alphanumerics.contains($0) } }),
-                  !["example", "test", "invalid", "localhost", "local"].contains(top), parts[parts.count - 2] != "example",
-                  !isOwnNetwork(parts) else { continue }
+            parts = host.split(separator: ".").map(String.init)
+            guard parts.count > 1, let top = parts.last, !["example", "test", "invalid", "localhost", "local"].contains(top),
+                  parts[parts.count - 2] != "example", !isOwnNetwork(parts) else { continue }
             // The names of XML's own formats, which look like addresses and are never opened.
             let rest = text[match.range.upperBound...]
             if host == "w3.org", rest.hasPrefix("/1999/") || rest.hasPrefix("/2000/") { continue }
@@ -362,7 +421,7 @@ public struct SkillFacts: Sendable, Equatable {
         return hosts
     }
 
-    private static func isOwnNetwork(_ parts: [Substring]) -> Bool {
+    private static func isOwnNetwork(_ parts: [String]) -> Bool {
         let numbers = parts.compactMap { Int($0) }
         guard parts.count == 4, numbers.count == 4 else { return false }
         return [0, 10, 127].contains(numbers[0]) || (numbers[0] == 192 && numbers[1] == 168) || (numbers[0] == 169 && numbers[1] == 254)
@@ -372,8 +431,8 @@ public struct SkillFacts: Sendable, Equatable {
     /// Every word in a text that could be the name of a host, with or without `https://`.
     static func names(in text: String) -> Set<String> {
         var names = Set<String>()
-        for word in text.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) where word.contains(".") {
-            names.insert(word.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".-")))
+        for word in text.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") }) where word.contains(".") {
+            names.insert(word.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".-_")))
         }
         return names
     }
@@ -476,23 +535,25 @@ extension SkillFacts {
         } else if topDiffers {
             lines.append("In SKILL.md only the settings at the top \(isUpdate ? "change" : "differ"), not the instructions.")
         }
+        func quoted(_ value: String) -> String { value.isEmpty ? "nothing" : ShownText.quoted(value, limit: 120) }
         for setting in settings.prefix(8) {
             let values = switch (setting.before, setting.after) {
-            case (let before?, let after?) where before != after: "“\(before)” → “\(after)”"
+            // A long value may differ only past where it is cut.
+            case (let before?, let after?) where quoted(before) != quoted(after): "\(quoted(before)) → \(quoted(after))"
             case (_?, _?): isUpdate ? "changes" : "differs"
-            case (nil, let after?): (isUpdate ? "new, " : "only at the source, ") + "“\(after)”"
-            case (let before?, nil): (isUpdate ? "goes away, was " : "only in your copy, ") + "“\(before)”"
+            case (nil, let after?): (isUpdate ? "new, " : "only at the source, ") + quoted(after)
+            case (let before?, nil): (isUpdate ? "goes away, was " : "only in your copy, ") + quoted(before)
             case (nil, nil): ""
             }
             lines.append("The setting \(setting.name): \(values)")
         }
         if settings.count > 8 { lines.append("\(settings.count - 8) more settings differ.") }
-        if topDiffers, settings.isEmpty, description == nil, words != nil { lines.append("The settings at the top of SKILL.md differ too.") }
+        if topDiffersOtherwise { lines.append("Something else at the top of SKILL.md differs. The lines show it.") }
         return lines.isEmpty ? ["SKILL.md differs in ways not described here. The lines show them."] : lines
     }
 
     private static func quoted(_ names: [String]) -> String {
-        let shown = names.prefix(names.count > 6 ? 5 : 6).map { "“\(ShownText.clean($0, limit: 120))”" }.joined(separator: ", ")
+        let shown = names.prefix(names.count > 6 ? 5 : 6).map { ShownText.quoted($0, limit: 120) }.joined(separator: ", ")
         return names.count > 6 ? shown + " and \(names.count - 5) more" : shown
     }
 }

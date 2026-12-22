@@ -76,6 +76,8 @@ struct UpdateChangesSheet: View {
 
     @State private var changes: Result<[FileChange], UpstreamState.Reason>?
     @State var showsLines = false
+    /// Every file that differs is one the installer leaves out.
+    @State private var bringsNothing = false
 
     private var sourceName: String { store.upstreamSource(for: installation)?.name ?? "the source" }
 
@@ -106,9 +108,11 @@ struct UpdateChangesSheet: View {
                     case .failure(let reason)?:
                         Text(reason.sentence).font(TypeRole.sans(12)).foregroundStyle(Palette.ink2)
                     case .success(let list)? where list.isEmpty:
-                        Text("Nothing differs any more: this copy already has the source’s files.").font(TypeRole.sans(12))
+                        Text(bringsNothing ? "Only files the installer leaves out differ, such as metadata.json. An update brings nothing new."
+                             : "Nothing differs any more: this copy already has the source’s files.").font(TypeRole.sans(12))
                     case .success(let list)?:
                         UpdateSummaryView(installation: installation, changes: list, purpose: purpose, preloaded: preloaded?.summary)
+                            .id(installation.id)
                         Button("\(showsLines ? "▾ Hide" : "▸ Show") the lines (\(list.count == 1 ? "1 file" : "\(list.count) files"))") { showsLines.toggle() }
                             .buttonStyle(PillButtonStyle())
                             .padding(.vertical, 4)
@@ -161,11 +165,12 @@ struct UpdateChangesSheet: View {
         .onAppear { if let preloaded { changes = .success(preloaded.changes) } }
         .task(id: installation.id) {
             guard preloaded == nil else { return }
-            changes = await store.fileChanges(for: installation).map { list in
-                // What the installer leaves out never arrives, so it isn't part of an update.
-                let arriving = purpose == .update ? list.filter { !$0.isLeftOutByInstaller } : list
-                return arriving.isEmpty ? list : arriving
-            }
+            let found = await store.fileChanges(for: installation)
+            guard purpose == .update, case .success(let list) = found else { changes = found; return }
+            // What the installer leaves out never arrives, so it isn't part of an update.
+            let arriving = list.filter { !$0.isLeftOutByInstaller }
+            bringsNothing = arriving.isEmpty && !list.isEmpty
+            changes = .success(arriving)
         }
     }
 

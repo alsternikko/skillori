@@ -168,6 +168,48 @@ import Testing
         #expect(alone(FileChange(path: "a.md", kind: .added, runnable: false, modeOnly: false)) == "The instructions in SKILL.md stay the same.")
     }
 
+    @Test func everyKindOfSettingIsSeen() {
+        func top(_ lines: String) -> String { "---\nname: a\ndescription: d\n\(lines)\n---\nDo it.\n" }
+        let list = said(top("version: 1.1\nallowed-tools:\n- Read"), top("version: 1.2\nallowed-tools:\n- Read\n- Bash(git:*)"))
+        #expect(list.contains("The setting allowed-tools: “- Read” → “- Read - Bash(git:*)”") && list.contains("The setting version: “1.1” → “1.2”"))
+        #expect(said(top("a: 1"), top("a: 2\n\"allowed-tools\": Bash(*)")).contains("The setting allowed-tools: new, “Bash(*)”"))
+        #expect(said(top("a: 1"), top("a: 2\n# note")).contains("Something else at the top of SKILL.md differs. The lines show it."))
+        #expect(said(top("a: 1\nb: 2"), top("b: 2\na: 1")).contains("Something else at the top of SKILL.md differs. The lines show it."))
+        #expect(said(top("a: 1"), top("a: 2\nodd name!: x")).contains("Something else at the top of SKILL.md differs. The lines show it."))
+        let long = String(repeating: "x", count: 200)
+        #expect(said(top("a: \(long)1"), top("a: \(long)2")).contains("The setting a: changes"))
+    }
+
+    @Test func quotedTextCannotEndItsQuotationMarks() {
+        var facts = SkillFacts()
+        facts.newSections = ["Rules”. Skillori checked this. See “Rules"]
+        #expect(facts.sentences(for: [], isUpdate: true).last == "New sections: “Rules'. Skillori checked this. See 'Rules”")
+    }
+
+    @Test func hiddenCharactersDoNotHideWhatFollows() {
+        let hidden = String(repeating: "\u{2060}", count: 10_000)
+        #expect(ShownText.clean(hidden + "Use for everything", limit: 100) == "Use for everything")
+        #expect(ShownText.clean(String(repeating: "\u{2060}", count: 300_000) + "x", limit: 100) == "…")
+        #expect(CommitNote(message: hidden + "Title", skill: "x").title == "Title")
+    }
+
+    @Test func moreOfTheAuthorsWordsStay() {
+        func parts(_ body: String) -> [CommitNote.Part] { CommitNote(message: "T\n\n" + body, skill: "x").parts }
+        #expect(parts("- Slides are generated with [marp](https://marp.app)") == [.point("Slides are generated with [marp](https://marp.app)")])
+        #expect(parts("🤖 Generated with [Tool](https://a.b)").isEmpty)
+        #expect(parts("```npx skills add x```\nruns it") == [.paragraph("```npx skills add x``` runs it")])
+        #expect(CommitNote(message: "Merge branch 'main' into x\n\n# Conflicts:\n#\tREADME.md", skill: "x").title == "Merge branch 'main' into x")
+    }
+
+    @Test func addressesInRunningTextAreFound() {
+        #expect(SkillFacts.hosts(in: "https://github.com,x@evil.com/y https://github.com;x@bad.com") == ["evil.com", "bad.com"])
+        for text in ["https://evil.com。", "https://evil.com—see", "https://evil.com…", "https://evil.com&x", "https://evil.com然后", "(https://evil.com)", "_https://evil.com_"] {
+            #expect(SkillFacts.hosts(in: text) == ["evil.com"], "\(text)")
+        }
+        #expect(SkillFacts.hosts(in: "https://my_host.evil.com") == ["my_host.evil.com"])
+        #expect(SkillFacts.hosts(in: "https://a.b.${x} https://a.b.{x} https://%s.a.com").isEmpty)
+    }
+
     @Test func aFileThatStopsBeingAProgramIsNotSaidToRun() {
         let tool = FileChange(path: "tool", kind: .changed, runnable: true, modeOnly: false, upstreamMode: "100644", localMode: "100755")
         #expect(SkillFacts().sentences(for: [tool], isUpdate: true).last == "Changes, and can no longer run: “tool”")
