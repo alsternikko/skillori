@@ -27,7 +27,7 @@ Skillori is a small macOS menu bar app that shows which AI agent skills are on y
 
 ## Status
 
-Early beta. Version 0.1.0 can be downloaded from [skillori.app](https://skillori.app), notarized by Apple, and keeps itself up to date from then on. Reading the inventory works well; update checks work for skills installed with `npx skills` and for skills you link by hand. What each version brought is on the [changelog](https://skillori.app/changelog/), and what's next is in the [backlog](docs/backlog.md) (in Swedish).
+Early beta. The latest version can be downloaded from [skillori.app](https://skillori.app), notarized by Apple, and keeps itself up to date from then on. Reading the inventory works well; update checks work for skills installed with `npx skills` and for skills you link by hand. What each version brought is on the [changelog](https://skillori.app/changelog/), and what's next is in the [backlog](docs/backlog.md) (in Swedish).
 
 ## Building
 
