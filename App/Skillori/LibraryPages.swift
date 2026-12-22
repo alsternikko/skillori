@@ -38,6 +38,8 @@ struct SkillPage: View {
     @State private var heldReceipt: InventoryStore.Receipt?
     /// The sheet with what an update changes, line by line.
     @State private var showsChanges = false
+    /// The same sheet, for a copy the installer can't update: how it differs, without Update.
+    @State private var showsDifference = false
 
     var body: some View {
         VStack(spacing: 6) {
@@ -78,6 +80,7 @@ struct SkillPage: View {
         .onKeyPress(.escape) { back(); return .handled }
         .task(id: installation.id) { await store.loadRemoval(of: installation) }
         .sheet(isPresented: $showsChanges) { UpdateChangesSheet(installation: installation).environment(store) }
+        .sheet(isPresented: $showsDifference) { UpdateChangesSheet(installation: installation, purpose: .compare).environment(store) }
         .onChange(of: store.receipt?.at, initial: true) {
             if let receipt = store.receipt, receipt.contains(installation) { heldReceipt = receipt }
         }
@@ -388,6 +391,15 @@ struct SkillPage: View {
                 extra.append(("Keep this version", false, { store.hold(installation) }))
                 return Advice(tone: .new, title: "The install script has other files than this copy",
                               text: "Run the author’s install command in Terminal to get its version, or keep this one as it is.", extra: extra)
+            }
+            // From GitHub the lines can be shown here; from elsewhere the source's own page says it.
+            if case .github? = store.upstreamSource(for: installation) {
+                extra.append(("See how it differs", true, { showsDifference = true }))
+                if let web { extra.append(("Open source", false, { NSWorkspace.shared.open(web) })) }
+                extra.append(("Keep this version", false, { store.hold(installation) }))
+                return Advice(tone: .new, title: "The source has other files than this copy",
+                              text: "See which lines differ, or keep this version as it is. It may be older than the source’s, or changed on this Mac.",
+                              extra: extra)
             }
             if let web { extra.append(("Open source", true, { NSWorkspace.shared.open(web) })) }
             extra.append(("Keep this version", false, { store.hold(installation) }))

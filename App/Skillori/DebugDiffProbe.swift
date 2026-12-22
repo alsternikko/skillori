@@ -36,6 +36,25 @@ enum DebugDiffProbe {
                 check("setup: break-ui is there", false); NSApp.terminate(nil); return
             }
             let status = store.status(for: skill)
+            // A copy linked by the reader in a folder the installer doesn't write: it can only differ.
+            if skill.canonicalPath.contains("/.codex/skills/") {
+                check("compare: the linked copy differs", { if case .differs = status { true } else { false } }(), "\(status)")
+                guard case .success(let changes) = await store.fileChanges(for: skill) else {
+                    check("compare: the files that differ", false); NSApp.terminate(nil); return
+                }
+                check("compare: the same three files", Set(changes.map(\.path)) == ["old-helper.sh", "CATALOG.md", "SKILL.md"],
+                      changes.map(\.path).joined(separator: ", "))
+                var answers: [String: DiffAnswer] = [:]
+                for change in changes { answers[change.path] = await store.fileDiff(change, of: skill) }
+                check("compare: lines for every file", answers.values.allSatisfy { if case .diff(.text) = $0 { true } else { false } })
+                let sheet = UpdateChangesSheet(installation: skill, purpose: .compare, preloaded: (changes, answers)).environment(store)
+                DebugSnapshots.render(sheet, size: CGSize(width: 760, height: 640), to: out.appendingPathComponent("c1-sheet.png"), wait: 1)
+                DebugSnapshots.render(sheet, size: CGSize(width: 760, height: 640), to: out.appendingPathComponent("c1-sheet.png"), wait: 1)
+                DebugSnapshots.render(LibraryView(path: [.skill(skill.id)]).environment(store), size: CGSize(width: 1120, height: 800),
+                                      to: out.appendingPathComponent("c2-skill.png"), wait: 2)
+                NSApp.terminate(nil)
+                return
+            }
             check("an update is offered", { if case .updateAvailable = status { true } else { false } }(), "\(status)")
 
             guard case .success(let changes) = await store.fileChanges(for: skill) else {

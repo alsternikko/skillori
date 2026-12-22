@@ -51,11 +51,16 @@ extension InventoryStore {
     }
 }
 
+/// Why the sheet is open: to see what an update changes, or how a copy the installer can't
+/// update differs from its source. Only the first has Update.
+enum DiffPurpose { case update, compare }
+
 /// The files an update changes, each with its lines, runnable ones first.
 struct UpdateChangesSheet: View {
     @Environment(InventoryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let installation: Installation
+    var purpose: DiffPurpose = .update
     /// Debug pictures only: what the sheet would fetch, given up front.
     var preloaded: (changes: [FileChange], answers: [String: DiffAnswer])? = nil
 
@@ -66,12 +71,12 @@ struct UpdateChangesSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                LabelText("What changes")
+                LabelText(purpose == .update ? "What changes" : "What differs")
                 Spacer(minLength: 8)
                 LabelText(installation.displayName)
             }
             .foregroundStyle(Palette.ink2)
-            Text("Updating \(installation.displayName)")
+            Text(purpose == .update ? "Updating \(installation.displayName)" : "\(installation.displayName) and its source")
                 .font(TypeRole.sans(20, .medium))
                 .tracking(-0.4)
                 .padding(.top, 14)
@@ -93,7 +98,7 @@ struct UpdateChangesSheet: View {
                         Text("Nothing differs any more: this copy already has the source’s files.").font(TypeRole.sans(12))
                     case .success(let list)?:
                         ForEach(list) { change in
-                            FileDiffCard(installation: installation, change: change, answer: preloaded?.answers[change.path])
+                            FileDiffCard(installation: installation, change: change, purpose: purpose, answer: preloaded?.answers[change.path])
                         }
                     }
                 }
@@ -103,17 +108,24 @@ struct UpdateChangesSheet: View {
             .padding(.top, 14)
 
             HStack(spacing: 6) {
-                Button("▶ Update") {
-                    dismiss()
-                    Task { await store.update([installation]) }
+                if purpose == .update {
+                    Button("▶ Update") {
+                        dismiss()
+                        Task { await store.update([installation]) }
+                    }
+                    .buttonStyle(PillButtonStyle(prominent: true))
+                    .disabled(store.isInstalling)
                 }
-                .buttonStyle(PillButtonStyle(prominent: true))
-                .disabled(store.isInstalling)
                 Button("Close") { dismiss() }
-                    .buttonStyle(PillButtonStyle())
+                    .buttonStyle(PillButtonStyle(prominent: purpose == .compare))
                     .keyboardShortcut(.cancelAction)
                 Spacer(minLength: 8)
-                if let history = store.upstreamSource(for: installation)?.historyURL(subpath: store.sourceSubpath(for: installation)) {
+                let source = store.upstreamSource(for: installation), subpath = store.sourceSubpath(for: installation)
+                if purpose == .compare, let web = source?.webURL(subpath: subpath) {
+                    Button("Open source") { NSWorkspace.shared.open(web) }
+                        .buttonStyle(PillButtonStyle())
+                }
+                if let history = source?.historyURL(subpath: subpath) {
                     Button("Open history") { NSWorkspace.shared.open(history) }
                         .buttonStyle(PillButtonStyle())
                 }
@@ -133,6 +145,13 @@ struct UpdateChangesSheet: View {
     }
 
     private var intro: String {
+        guard purpose == .update else {
+            var text = "Your copy against the version at \(sourceName) now: lines marked − are only in your copy, lines marked + only at the source."
+            if case .success(let list)? = changes, !list.isEmpty {
+                text += list.count == 1 ? " One file differs." : " \(list.count) files differ, those that can run first."
+            }
+            return text
+        }
         var text = "From your copy to the version at \(sourceName) now."
         if case .success(let list)? = changes, !list.isEmpty {
             let runs = list.filter(\.runsAfter).count
@@ -152,6 +171,7 @@ private struct FileDiffCard: View {
     @Environment(\.colorScheme) private var scheme
     let installation: Installation
     let change: FileChange
+    var purpose: DiffPurpose = .update
 
     @State var answer: DiffAnswer?
     @State private var showsAll = false
@@ -213,10 +233,10 @@ private struct FileDiffCard: View {
                 case .lineEndings: note("The same lines, with other line endings.")
                 }
             case .text(let hunks, _, _) where hunks.isEmpty:
-                note(change.kind == .removed ? "An empty file goes away." : "An empty file.")
+                note(purpose == .compare ? (change.kind == .removed ? "An empty file, only in your copy." : "An empty file, only at the source.")
+                     : change.kind == .removed ? "An empty file goes away." : "An empty file.")
             case .notText:
-                note(change.kind == .added ? "A new file that isn’t text, such as an image." : change.kind == .removed
-                     ? "A file that isn’t text, such as an image, goes away." : "A file that isn’t text, such as an image, changes.")
+                note(notTextNote)
             case .tooLong(let lines):
                 note("\(lines == 1 ? "One line" : "\(lines) lines"), too long to compare here. Open the history to read it.")
             case .text(let hunks, _, _):
@@ -291,9 +311,29 @@ private struct FileDiffCard: View {
         .accessibilityLabel("\(line.isAdded ? "Added" : line.isRemoved ? "Removed" : "Unchanged"): \(line.text)")
     }
 
+    private var notTextNote: String {
+        switch (purpose, change.kind) {
+        case (.update, .added): "A new file that isn’t text, such as an image."
+        case (.update, .removed): "A file that isn’t text, such as an image, goes away."
+        case (.update, .changed): "A file that isn’t text, such as an image, changes."
+        case (.compare, .added): "Only at the source, and not text, such as an image."
+        case (.compare, .removed): "Only in your copy, and not text, such as an image."
+        case (.compare, .changed): "Not text, such as an image, and not the same here and at the source."
+        }
+    }
+
     /// What changing only the mode does, from the two modes.
     private var modeNote: String {
-        switch (change.localMode, change.upstreamMode) {
+        if purpose == .compare {
+            return switch (change.localMode, change.upstreamMode) {
+            case (_, "100755"?): "The same lines. At the source it can run as a program; here it can’t."
+            case ("100755"?, _): "The same lines. Here it can run as a program; at the source it can’t."
+            case (_, "120000"?): "The same text. At the source it is a link."
+            case ("120000"?, _): "The same text. Here it is a link."
+            default: "The same lines."
+            }
+        }
+        return switch (change.localMode, change.upstreamMode) {
         case (_, "100755"?): "The same lines. It becomes a file that can run."
         case ("100755"?, _): "The same lines. It no longer runs as a program."
         case (_, "120000"?): "The same text. It becomes a link."
@@ -312,9 +352,9 @@ private struct FileDiffCard: View {
 
     private var word: String {
         switch change.kind {
-        case .added: "New file"
+        case .added: purpose == .update ? "New file" : "Only at the source"
         case .changed: "Changed"
-        case .removed: "Goes away"
+        case .removed: purpose == .update ? "Goes away" : "Only in your copy"
         }
     }
 }
