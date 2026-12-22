@@ -381,14 +381,15 @@ enum DebugSnapshots {
         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
     }
 
-    static func render(_ view: some View, size: CGSize, to url: URL) {
+    /// `wait` gives the view's own tasks time to finish, such as fetching from a source.
+    static func render(_ view: some View, size: CGSize, to url: URL, wait: TimeInterval = 0.8) {
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -4000, y: -4000), size: size),
                               styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         window.contentView = host
         window.orderFrontRegardless()
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        RunLoop.main.run(until: Date().addingTimeInterval(wait))
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)

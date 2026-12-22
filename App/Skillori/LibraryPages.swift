@@ -36,6 +36,8 @@ struct SkillPage: View {
     /// away after a few seconds, as its line in the library's list does; here the reader came
     /// for this skill, so the result stays until they leave.
     @State private var heldReceipt: InventoryStore.Receipt?
+    /// The sheet with what an update changes, line by line.
+    @State private var showsChanges = false
 
     var body: some View {
         VStack(spacing: 6) {
@@ -75,6 +77,7 @@ struct SkillPage: View {
         }
         .onKeyPress(.escape) { back(); return .handled }
         .task(id: installation.id) { await store.loadRemoval(of: installation) }
+        .sheet(isPresented: $showsChanges) { UpdateChangesSheet(installation: installation).environment(store) }
         .onChange(of: store.receipt?.at, initial: true) {
             if let receipt = store.receipt, receipt.contains(installation) { heldReceipt = receipt }
         }
@@ -342,7 +345,12 @@ struct SkillPage: View {
             let mine = runner.names.contains(installation.directoryName)
             let failure: String? = if case .failed(let why) = store.currentRun, mine { why } else { nil }
             var extra: [(String, Bool, () -> Void)] = []
-            if let history { extra.append(("See what changed", false, { NSWorkspace.shared.open(history) })) }
+            // What updating changes, line by line, from a GitHub source; elsewhere its history, where there is one.
+            if case .github? = store.upstreamSource(for: installation) {
+                extra.append(("See what changes", false, { showsChanges = true }))
+            } else if let history {
+                extra.append(("See what changed", false, { NSWorkspace.shared.open(history) }))
+            }
             extra.append(("Keep this version", false, { store.hold(installation) }))
             let halfway = store.stoppedHalfway(installation)
             let olderCopy = store.olderCopy(of: installation) != nil

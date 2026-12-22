@@ -195,6 +195,13 @@ public struct FileChange: Sendable, Equatable, Identifiable {
     public let runnable: Bool
     /// Only the executable bit changed.
     public let modeOnly: Bool
+    /// The source's file, by its git id; nil for one only this Mac has.
+    public var upstreamID: String? = nil
+    /// Git modes, `100644`, `100755` or `120000` (a link), on each side; nil where there is no file.
+    public var upstreamMode: String? = nil
+    public var localMode: String? = nil
+    /// Whether the file can run once the update is in: a removed one can't.
+    public var runsAfter: Bool { kind != .removed && FileChange.isRunnable(path: path, executable: upstreamMode == "100755") }
     public var id: String { path }
 
     /// File names that are programs, whatever their mode.
@@ -223,7 +230,8 @@ public enum FileChanges {
         for (path, file) in remote {
             let executable = file.mode == "100755"
             guard let mine = here[path] else {
-                changes.append(FileChange(path: path, kind: .added, runnable: FileChange.isRunnable(path: path, executable: executable), modeOnly: false))
+                changes.append(FileChange(path: path, kind: .added, runnable: FileChange.isRunnable(path: path, executable: executable),
+                                          modeOnly: false, upstreamID: file.id, upstreamMode: file.mode))
                 continue
             }
             let sameContent = mine.matches(file.id)
@@ -231,12 +239,13 @@ public enum FileChanges {
             if !sameContent || !sameMode {
                 changes.append(FileChange(path: path, kind: .changed,
                                           runnable: FileChange.isRunnable(path: path, executable: executable || mine.kind == .executable),
-                                          modeOnly: sameContent))
+                                          modeOnly: sameContent, upstreamID: file.id, upstreamMode: file.mode, localMode: mine.mode))
             }
         }
         for (path, mine) in here where remote[path] == nil {
             changes.append(FileChange(path: path, kind: .removed,
-                                      runnable: FileChange.isRunnable(path: path, executable: mine.kind == .executable), modeOnly: false))
+                                      runnable: FileChange.isRunnable(path: path, executable: mine.kind == .executable), modeOnly: false,
+                                      localMode: mine.mode))
         }
         return changes.sorted { a, b in a.runnable != b.runnable ? a.runnable : a.path < b.path }
     }

@@ -392,6 +392,13 @@ extension Adoption {
     }
 }
 
+public enum SourceFileAnswer: Sendable, Equatable {
+    case file(Data)
+    /// What came back is another version of the file than the one compared.
+    case changedSince
+    case unavailable
+}
+
 extension GitHubTrees {
     /// A skill's `SKILL.md` as the source has it now. From GitHub's raw file host, which doesn't
     /// count against the hourly limit; as the reader when only they can see the repository.
@@ -399,6 +406,15 @@ extension GitHubTrees {
         let path = (skill.subpath.isEmpty ? "" : skill.subpath + "/") + "SKILL.md"
         guard let request = Self.fileRequest(path, in: source) else { return nil }
         return await file(request.open, request.signedIn, isPrivate: isPrivate)
+    }
+
+    /// One file of a source, kept only when it is the file with git id `id`, so a diff shows the
+    /// file that was compared. GitHub's file server can lag behind its tree for a few minutes
+    /// after a push; then the answer is `changedSince`.
+    public func sourceFile(at path: String, id: String, in source: UpstreamSource) async -> SourceFileAnswer {
+        guard let request = Self.fileRequest(path, in: source) else { return .unavailable }
+        guard let data = await file(request.open, request.signedIn, isPrivate: await isPrivate(source)) else { return .unavailable }
+        return GitTreeHash.objectID(type: "blob", body: data).hex == id.lowercased() ? .file(data) : .changedSince
     }
 
     static func fileRequest(_ path: String, in source: UpstreamSource) -> (open: URLRequest, signedIn: URLRequest)? {

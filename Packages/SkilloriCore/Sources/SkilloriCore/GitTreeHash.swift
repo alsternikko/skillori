@@ -19,6 +19,16 @@ public enum GitTreeHash {
         /// The blob id with CRLFs read as LF, when the file has one (see `Result`).
         public var lineEndingObjectID: String? = nil
 
+        /// The git mode for this kind of entry.
+        public var mode: String {
+            switch kind {
+            case .file: "100644"
+            case .executable: "100755"
+            case .symlink: "120000"
+            case .directory: "040000"
+            }
+        }
+
         /// Whether a file in the source with blob id `id` has this file's content.
         public func matches(_ id: String?) -> Bool {
             guard let id else { return false }
