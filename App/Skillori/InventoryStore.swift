@@ -105,6 +105,19 @@ final class InventoryStore {
     private var hasAskedPrivate = false
     /// Skills that were just added, shown for a moment.
     var addReceipt: AddReceipt?
+    /// The change at the source that took a skill away, by `sourceKey`, once asked for.
+    var removals: [String: SourceChange] = [:]
+    /// Removing a skill from this Mac: the run, or the latest attempt that went wrong.
+    var removeRun: RemoveRun?
+    /// A skill that was just removed, for its line, for a moment.
+    var removeReceipt: RemoveReceipt?
+    /// The latest skill removed, for its page while it stays open.
+    var lastRemoved: RemoveReceipt?
+    /// The installer command that would finish a removal that went wrong halfway, to copy.
+    var removeCommand: String?
+    /// What the login shell, as the installer starts it, says about the variables that move its
+    /// folders: with and without the interactive setup. Asked again before each removal.
+    var installerEnvironments: [[String: String]] = []
     /// What each Claude Code plugin's marketplace last said, by plugin id (`name@marketplace`).
     private(set) var pluginReadings: [String: UpstreamReading] = [:]
     /// Folder hashes at installed plugin commits. They never change, so each is asked for once.
@@ -295,6 +308,8 @@ final class InventoryStore {
     /// Runs the installer when a skill is added. Apart from `updater`, so a result about a skill
     /// that was added is never read as one about a skill that was updated.
     let adder = UpdateRunner()
+    /// Runs the installer to forget a skill that was removed.
+    let remover = UpdateRunner()
     /// Runs Claude Code's update for its plugins when the reader asks for it.
     let pluginUpdater = PluginUpdateRunner()
     /// Adds Codex plugins again from Codex's current catalog when the reader asks for it.
@@ -500,6 +515,24 @@ final class InventoryStore {
     /// Stops checking this skill against its source; it is the reader's local copy from now on.
     func keepLocal(_ installation: Installation) {
         keptLocal[Self.linkKey(for: installation)] = Date()
+        // An attempt to remove it that went wrong is no longer the question.
+        if removeRun?.id == installation.id, removeRun?.isActive == false { removeRun = nil }
+        save()
+    }
+
+    /// Forgets what the reader chose for a skill that is no longer on this Mac, so one installed
+    /// in its place later starts afresh.
+    func forgetChoices(for installation: Installation) {
+        let key = Self.linkKey(for: installation)
+        keptLocal[key] = nil
+        moves[key] = nil
+        pastSources[key] = nil
+        if let source = sourceKey(for: installation) {
+            readings[source] = nil
+            held[source] = nil
+            sourceVersions[source] = nil
+            halfway[source] = nil
+        }
         save()
     }
 
@@ -774,7 +807,8 @@ final class InventoryStore {
                 // An older copy the installer wrote under a newer record: the source's version is still to come.
                 if olderCopy(of: installation) != nil {
                     if case .updateAvailable(let upstream)? = state { return .updateAvailable(upstream: upstream) }
-                    if let baseline { return .updateAvailable(upstream: baseline) }
+                    // Not when the source has no such skill any more: there is nothing there to install.
+                    if case .cannotCheck? = state {} else if let baseline { return .updateAvailable(upstream: baseline) }
                 }
                 return .changedHere
             }
@@ -1237,9 +1271,15 @@ final class InventoryStore {
         } + pluginUpdates.compactMap { plugin -> Notifier.Found? in
             guard case .updateAvailable(let upstream) = pluginReadings[plugin.id]?.state else { return nil }
             return Notifier.Found(key: "plugin:" + plugin.id, source: "\(plugin.app) plugin \(plugin.name)", upstream: upstream)
-        } + sourceNews.flatMap(Self.newSkills)
+        } + sourceNews.flatMap(Self.newSkills) + removedAtSource.compactMap { skill -> Notifier.Found? in
+            guard let key = sourceKey(for: skill) else { return nil }
+            return Notifier.Found(key: "removed:" + key, source: recordedSource(of: skill) ?? "A source", upstream: "gone", removedSkill: skill.displayName)
+        }
         // A private source that has not answered since the start still has what was told about it.
         let silent = catalogs.filter { $0.value.isPrivate && !$0.value.isListed }.keys.map { "new:" + $0 + "@" }
+            // A skill gone from a source whose list isn't in yet may still be one it removed.
+            + lostSources.filter { lostSource(of: $0) == .folderGone && followedSource(of: $0)?.catalog?.isListed != true }
+                .compactMap { sourceKey(for: $0) }.map { "removed:" + $0 + "@" }
         // What came to a quiet source counts as told: turned up later, it is no reason for a notification.
         Notifier.shared.updatesFound(found, quiet: quietNews.flatMap(Self.newSkills), keeping: silent)
     }
@@ -1404,6 +1444,9 @@ final class InventoryStore {
         await takeLists(survey, forgetting: only == nil && scanWasComplete)
         save()
         if only == nil { await askCodex(force: force) }
+        // A skill the source seems to have taken away: its history says whether it was moved instead,
+        // before anything says "removed".
+        for skill in removedAtSource where removal(of: skill) == nil { await loadRemoval(of: skill) }
         notifyUpdates()
         if checkAgain {
             // This check started before something changed, such as an update. Ask again now;
@@ -2276,19 +2319,28 @@ final class InventoryStore {
     }
 
     /// The values the login shell gives the named variables. Unset and empty ones are left out.
-    nonisolated static func loginShellValues(of names: [String]) async -> [String: String] {
+    nonisolated static func loginShellValues(of names: [String], interactive: Bool = true) async -> [String: String] {
+        await loginShellAnswer(of: names, interactive: interactive, timeout: 8)?.values ?? [:]
+    }
+
+    /// The same, with whether the shell answered for every name: nil values when it didn't, so a
+    /// caller that must know can tell "unset" from "no answer".
+    nonisolated static func loginShellAnswer(of names: [String], interactive: Bool,
+                                             timeout: TimeInterval) async -> (values: [String: String], complete: Bool)? {
         let mark = "__SKILLORI__"
         let output = OutputBox()
         // The names are passed as arguments; the script itself is fixed.
-        _ = await Shell.run(script: "for name in \"$@\"; do print -r -- \"\(mark)${name}=${(P)name}\"; done",
-                            arguments: names, interactive: true, timeout: 8) { output.append($0) }
+        let status = await Shell.run(script: "for name in \"$@\"; do print -r -- \"\(mark)${name}=${(P)name}\"; done",
+                                     arguments: names, interactive: interactive, timeout: timeout) { output.append($0) }
         var values: [String: String] = [:]
+        var heard = Set<String>()
         for line in output.text.split(whereSeparator: \.isNewline) where line.hasPrefix(mark) {
             let pair = line.dropFirst(mark.count).split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard pair.count == 2, names.contains(String(pair[0])), !pair[1].isEmpty else { continue }
-            values[String(pair[0])] = String(pair[1])
+            guard pair.count == 2, names.contains(String(pair[0])) else { continue }
+            heard.insert(String(pair[0]))
+            if !pair[1].isEmpty { values[String(pair[0])] = String(pair[1]) }
         }
-        return values
+        return (values, status == 0 && heard == Set(names))
     }
 
     func addProject() {

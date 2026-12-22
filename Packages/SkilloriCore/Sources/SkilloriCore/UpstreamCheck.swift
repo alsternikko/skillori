@@ -255,6 +255,78 @@ public enum UpstreamComparer {
     }
 }
 
+/// One change in a repository's history, as GitHub lists it: what its author called it, and when.
+public struct SourceChange: Equatable, Sendable {
+    /// The first line of the change's message, as plain text.
+    public let summary: String
+    public let date: Date
+    public let url: URL?
+    /// Where the change put the folder, when it renamed it rather than took it away.
+    public var movedTo: String?
+    /// The change's id, to ask for what it did.
+    var sha: String?
+
+    public init(summary: String, date: Date, url: URL?, movedTo: String? = nil) {
+        self.summary = summary
+        self.date = date
+        self.url = url
+        self.movedTo = movedTo
+    }
+
+    /// Where a change's files say the folder at `subpath` went: the new folder of a file that
+    /// was in it and that the change renamed. Nil when they were removed, not moved.
+    static func movedFolder(of subpath: String, in data: Data) -> String? {
+        struct Detail: Decodable {
+            struct File: Decodable {
+                let filename: String
+                let status: String
+                let previous_filename: String?
+            }
+            let files: [File]?
+        }
+        guard let files = try? JSONDecoder().decode(Detail.self, from: data).files else { return nil }
+        let prefix = subpath + "/"
+        for file in files where file.status == "renamed" {
+            guard let old = file.previous_filename, old.hasPrefix(prefix) else { continue }
+            // The same place inside the new folder as inside the old one.
+            let inside = String(old.dropFirst(prefix.count))
+            // Moved to the top of the repository: the folder is the repository itself.
+            if file.filename == inside { return "" }
+            guard file.filename.hasSuffix("/" + inside) else { continue }
+            let folder = String(file.filename.dropLast(inside.count + 1))
+            if !folder.isEmpty, folder != subpath { return folder }
+        }
+        return nil
+    }
+
+    /// The first change in GitHub's list of commits.
+    static func latest(in data: Data) -> SourceChange? {
+        struct Item: Decodable {
+            struct Commit: Decodable {
+                struct Person: Decodable { let date: Date? }
+                let message: String
+                let author: Person?
+                let committer: Person?
+            }
+            let commit: Commit
+            let html_url: String?
+            let sha: String?
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let first = try? decoder.decode([Item].self, from: data).first,
+              let date = first.commit.author?.date ?? first.commit.committer?.date else { return nil }
+        let line = first.commit.message.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        let summary = OfferedSkill.Detail.clean(line, limit: 120)
+        guard !summary.isEmpty else { return nil }
+        // Only a link to the change on GitHub itself.
+        let url = first.html_url.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" && $0.host == "github.com" ? $0 : nil }
+        var change = SourceChange(summary: summary, date: date, url: url)
+        change.sha = first.sha
+        return change
+    }
+}
+
 /// Asks GitHub for a repository's folders. One question per repository answers for every skill in it.
 ///
 /// The request carries the repository's name and nothing else: no account, no token, nothing
@@ -366,6 +438,60 @@ public struct GitHubTrees: Sendable {
         }
         guard let (data, response) = try? await transport(open), response.statusCode == 200 else { return nil }
         return data
+    }
+
+    /// The latest change to a folder at a source, from its history. For a skill that is gone,
+    /// that is the change that took it away. Asked as the reader only for a repository only
+    /// they can see; nothing is asked while GitHub has said to wait.
+    public func lastChange(of subpath: String, in source: UpstreamSource, isPrivate: Bool = false) async -> SourceChange? {
+        guard let request = Self.historyRequest(subpath, in: source),
+              let data = await ask(request, isPrivate: isPrivate), var change = SourceChange.latest(in: data) else { return nil }
+        // Whether it took the folder away or put it somewhere else.
+        if let sha = change.sha, let detail = Self.commitRequest(sha, in: source),
+           let files = await ask(detail, isPrivate: isPrivate) {
+            change.movedTo = SourceChange.movedFolder(of: subpath, in: files)
+        }
+        return change
+    }
+
+    private func ask(_ request: URLRequest, isPrivate: Bool) async -> Data? {
+        let answer: Result<Data, UpstreamState.Reason>?
+        if isPrivate {
+            guard let signIn else { return nil }
+            answer = await signedIn(request, signIn)
+        } else {
+            if await budget.mustWait() { return nil }
+            answer = await fetch(request)
+        }
+        guard case .success(let data)? = answer else { return nil }
+        return data
+    }
+
+    static func commitRequest(_ sha: String, in source: UpstreamSource) -> URLRequest? {
+        guard (7...64).contains(sha.count), sha.allSatisfy(\.isHexDigit),
+              let url = URL(string: "https://api.github.com/repos/\(source.owner)/\(source.repository)/commits/\(sha)") else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Skillori", forHTTPHeaderField: "User-Agent")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return request
+    }
+
+    static func historyRequest(_ subpath: String, in source: UpstreamSource) -> URLRequest? {
+        guard !subpath.isEmpty, !subpath.split(separator: "/", omittingEmptySubsequences: false)
+            .contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.github.com"
+        components.path = "/repos/\(source.owner)/\(source.repository)/commits"
+        components.queryItems = [URLQueryItem(name: "path", value: subpath), URLQueryItem(name: "per_page", value: "1")]
+            + (source.ref.map { [URLQueryItem(name: "sha", value: $0)] } ?? [])
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Skillori", forHTTPHeaderField: "User-Agent")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return request
     }
 
     /// The same question as the reader, or nil when there is no sign-in to ask with.

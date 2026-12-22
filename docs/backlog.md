@@ -122,6 +122,17 @@ Tills du väljer sätts läget av hur stor del av källan du har: minst hälften
 
 Provas med `SKILLORI_NEWS_PROBE` (`App/Skillori/DebugNewsProbe.swift`) i ett tillfälligt HOME, med riktiga GitHub och riktiga installeraren.
 
+## Skills som källan har tagit bort
+
+**✅ byggt (21 december, inte släppt).** Tobbe tog bort `alster-case-page` ur alsterverse/alster-look. Skillori sa bara "It may have moved", och det fanns inget sätt att följa källan och ta bort sin kopia.
+
+- **Borttagen eller flyttad:** källan svarar, mappen är borta, och varken mappnamnet, skillens namn eller namnet på mappen i källan finns någonstans i källans fullständiga lista (`SourceCatalog.offers`). Då är den borttagen. Commiten som tog bort den hämtas från GitHubs historik (ett anrop när sidan öppnas) och visas med datum och rubrik, och "Open change" leder dit. Är listan inte inne än (privat källa efter omstart) gäller den gamla texten om att den kan ha flyttat.
+- **Två val:** "Remove…" och "Keep as local", på skillens sida och som rad bland det du har att göra (Keep vid sidan av). "Link…" finns kvar på sidan, för en skill som källan döpt om. Panelen och en notis säger att den är borttagen.
+- **Remove** frågar först och säger var skillen ligger. Installerarens `remove -g` raderar `<mapp>/<namn>` för gott i ungefär 65 globala mappar, vad som än ligger där. Därför tittar Skillori först i alla de mapparna (`Removal.installerFolders`) och tar inte bort något om där finns något annat med namnet. Annars flyttar Skillori själv skillens mapp och dess länkar till Papperskorgen (där "Lägg tillbaka" fungerar), och kör sedan `npx skills remove <namn> -g -y`, som då bara stryker sin post i registret. Står posten kvar efteråt kan kommandot kopieras.
+- **Efter granskningen:** mapparna letas upp under alla miljöer installeraren kan få: standardplatserna, appens egen och inloggningsskalets (både `zsh -lc` och `-lic`). Svarar inte skalet för alla variabler tas inget bort. Skillens mapp måste vara en riktig mapp i en av installerarens mappar, inte en länk till en egen kopia, och installerarens register måste gå att läsa och nämna den. Ett namn som liknar skillens hos källan (`foo` och `foo-skill`) räknas inte som borttaget, och historiken tillfrågas om ändringen flyttade mappen. Det görs innan något säger "removed", även i notisen.
+
+Provas med `SKILLORI_REMOVE_PROBE` (`App/Skillori/DebugRemoveProbe.swift`) i ett tillfälligt HOME.
+
 ## Senare / idéer
 
 - "Find more…": sök `SKILL.md` i vald katalog och föreslå nya rötter.

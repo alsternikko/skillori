@@ -380,12 +380,14 @@ extension PanelModel {
         let lost = store.lostSources
         if let first = lost.first {
             let one: String = switch store.lostSource(of: first) {
+            case .folderGone where store.isRemovedAtSource(first): "\(first.displayName) was removed at its source"
             case .folderGone: "\(first.displayName) is gone from its source"
             case .unsupported: "\(first.displayName)’s source can’t be asked"
             case .noBaseline: "\(first.displayName) has nothing to compare with"
             default: "\(first.displayName)’s source is gone"
             }
-            let text = lost.count > 1 ? "\(lost.count) skills’ sources are gone" : one
+            let removed = lost.filter(store.isRemovedAtSource).count
+            let text = lost.count == 1 ? one : removed == lost.count ? "\(lost.count) skills were removed at their sources" : "\(lost.count) skills’ sources are gone"
             tail.append(.link(text: text, label: "Show", command: .page(lost.count == 1 ? .skill(first.id) : .mine)))
         }
         let (unchecked, reasons) = store.unansweredCantCheck

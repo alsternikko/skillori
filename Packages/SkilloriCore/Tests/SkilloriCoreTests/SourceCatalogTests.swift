@@ -274,6 +274,64 @@ import Testing
         #expect(survey.trees[source]?.skillFolders == ["skills/a"])
     }
 
+    // MARK: A skill taken away
+
+    @Test func aSkillMovedOrRenamedInPlaceIsStillOffered() {
+        var catalog = SourceCatalog()
+        catalog.take(tree(["skills/alster-look", "skills/archive/alster-case-page"]), of: source, at: .now)
+        #expect(catalog.offers("alster-case-page"))
+        #expect(catalog.offers("Alster_Case page"))
+        #expect(!catalog.offers("alster-deck"))
+    }
+
+    @Test func asksForTheChangeThatTookAFolderAway() async {
+        let trees = GitHubTrees { request in
+            #expect(request.url?.absoluteString == "https://api.github.com/repos/o/skills/commits?path=skills/alster-case-page&per_page=1")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            let body = #"[{"sha":"3a7","html_url":"https://github.com/o/skills/commit/3a7","commit":{"message":"Remove the alster-case-page skill\n\nIt moved to Figma.\u001b[31m","author":{"date":"2026-12-16T13:48:38Z"}}}]"#
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let change = await trees.lastChange(of: "skills/alster-case-page", in: source)
+        #expect(change?.summary == "Remove the alster-case-page skill")
+        #expect(change?.date == ISO8601DateFormatter().date(from: "2026-12-16T13:48:38Z"))
+        #expect(change?.url?.absoluteString == "https://github.com/o/skills/commit/3a7")
+        #expect(await trees.lastChange(of: "../x", in: source) == nil)
+        #expect(await trees.lastChange(of: "skills/a", in: source, isPrivate: true) == nil)
+    }
+
+    @Test func aNameLikeTheSkillsIsNotCalledRemoved() {
+        var catalog = SourceCatalog()
+        catalog.take(tree(["skills/foo-skill", "skills/ui"]), of: source, at: .now)
+        #expect(catalog.resembles("foo") && catalog.resembles("FOO_SKILL-v2"))
+        #expect(!catalog.resembles("alster-case-page") && !catalog.resembles("u"))
+    }
+
+    @Test func aRenameIsAMoveNotARemoval() async {
+        let trees = GitHubTrees { request in
+            let url = request.url!.absoluteString
+            let body = url.hasSuffix("/commits/3a7f00d")
+                ? #"{"files":[{"filename":"skills/new-home/foo/SKILL.md","status":"renamed","previous_filename":"skills/foo/SKILL.md"},{"filename":"README.md","status":"modified"}]}"#
+                : #"[{"sha":"3a7f00d","commit":{"message":"Move foo","author":{"date":"2026-12-16T13:48:38Z"}}}]"#
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        #expect(await trees.lastChange(of: "skills/foo", in: source)?.movedTo == "skills/new-home/foo")
+        let removed = #"{"files":[{"filename":"skills/foo/SKILL.md","status":"removed"}]}"#
+        #expect(SourceChange.movedFolder(of: "skills/foo", in: Data(removed.utf8)) == nil)
+        let elsewhere = #"{"files":[{"filename":"skills/foobar/x.md","status":"renamed","previous_filename":"skills/foobar/y.md"}]}"#
+        #expect(SourceChange.movedFolder(of: "skills/foo", in: Data(elsewhere.utf8)) == nil)
+        let toTheTop = #"{"files":[{"filename":"SKILL.md","status":"renamed","previous_filename":"skills/foo/SKILL.md"}]}"#
+        #expect(SourceChange.movedFolder(of: "skills/foo", in: Data(toTheTop.utf8)) == "")
+        #expect(GitHubTrees.commitRequest("../x", in: source) == nil)
+    }
+
+    @Test func aChangeLinksOnlyToGitHub() {
+        let body = #"[{"html_url":"https://evil.example/x","commit":{"message":"  ","author":{"date":"2026-12-16T13:48:38Z"}}},{}]"#
+        #expect(SourceChange.latest(in: Data(body.utf8)) == nil)
+        let other = #"[{"html_url":"https://evil.example/x","commit":{"message":"Tidy","committer":{"date":"2026-12-16T13:48:38Z"}}}]"#
+        #expect(SourceChange.latest(in: Data(other.utf8))?.url == nil)
+        #expect(SourceChange.latest(in: Data("[]".utf8)) == nil)
+    }
+
     @Test func readsOneFileAndSaysNothingAboutTheReader() async {
         let trees = GitHubTrees { request in
             #expect(request.url?.absoluteString == "https://raw.githubusercontent.com/o/skills/HEAD/skills/a/SKILL.md")

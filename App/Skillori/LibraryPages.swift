@@ -74,6 +74,7 @@ struct SkillPage: View {
             .scrollIndicators(.never)
         }
         .onKeyPress(.escape) { back(); return .handled }
+        .task(id: installation.id) { await store.loadRemoval(of: installation) }
         .onChange(of: store.receipt?.at, initial: true) {
             if let receipt = store.receipt, receipt.contains(installation) { heldReceipt = receipt }
         }
@@ -268,6 +269,20 @@ struct SkillPage: View {
         }
         // Just linked: say to what and what it means now, until the reader leaves the page.
         if let linked = linkedAdvice { return linked }
+        // The source took the skill away: follow it and remove the copy too, or keep it.
+        if isMine, store.isRemovedAtSource(installation) || store.removeRun(of: installation) != nil {
+            let line = Assist.removedTodo(store, installation)
+            let run = store.removeRun(of: installation)
+            let source = store.recordedSource(of: installation) ?? "Its source"
+            let title = run == nil ? "\(source) removed this skill" : line.title
+            let text = run?.failure ?? (run?.isActive == true ? "It goes to the Trash, then the installer forgets it."
+                : store.removalSentence(of: installation) + " Your copy still works. Remove it to match the source, or keep it as your own.")
+            return Advice(tone: .quiet, title: title, text: text,
+                          todo: Todo(id: line.id, app: nil, title: "", detail: "", button: line.button, act: line.act,
+                                     busy: line.busy, prominent: true),
+                          // Link… for one the source renamed rather than removed.
+                          extra: run?.isActive == true ? [] : [("Keep as local", false, { store.keepLocal(installation) }), ("Link…", false, onLink)])
+        }
         // The source the installer recorded is gone: say what probably happened, and the ways on.
         if isMine, let reason = store.lostSource(of: installation) {
             let recorded = store.recordedSource(of: installation) ?? "Its source"
@@ -521,7 +536,10 @@ struct SkillPage: View {
                 HStack(spacing: 6) {
                     Button("Link…", action: onLink).buttonStyle(PillButtonStyle())
                     // A source that answers no longer has nothing to show; the repository may, when only the folder went.
-                    if reason == .folderGone, let url = store.upstreamSource(for: installation)?.webURL(subpath: nil) {
+                    if let change = store.removal(of: installation)?.url {
+                        // The change that took it away, which may say why.
+                        Button("Open change") { NSWorkspace.shared.open(change) }.buttonStyle(PillButtonStyle())
+                    } else if reason == .folderGone, let url = store.upstreamSource(for: installation)?.webURL(subpath: nil) {
                         Button("Open repository") { NSWorkspace.shared.open(url) }.buttonStyle(PillButtonStyle())
                     }
                 }

@@ -50,7 +50,7 @@ struct AddReceipt: Equatable {
 
 extension InventoryStore {
     /// Something writes skills right now. The installer keeps one lock file, so only one run at a time.
-    var isInstalling: Bool { updater.isRunning || addRun?.isActive == true }
+    var isInstalling: Bool { updater.isRunning || adder.isRunning || remover.isRunning || addRun?.isActive == true || removeRun?.isActive == true }
 
     // MARK: Sources
 

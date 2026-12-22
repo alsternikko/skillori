@@ -247,6 +247,27 @@ public struct SourceCatalog: Codable, Equatable, Sendable {
         newFolders = fresh.isEmpty ? [] : Set(offered.filter { fresh[Self.marks($0).folder] != nil }.map(\.subpath))
     }
 
+    /// Whether the source has a skill by this name anywhere, in its folder name or its own. A
+    /// skill whose folder is gone and whose name is nowhere in a full list was taken away, not moved.
+    public func offers(_ name: String) -> Bool {
+        let wanted = Adoption.lookupName(name)
+        return offered.contains { skill in
+            Adoption.lookupName(skill.folderName) == wanted || skill.detail.map { Adoption.lookupName($0.installName) == wanted
+                || Adoption.lookupName($0.name) == wanted } == true
+        }
+    }
+
+    /// Whether a skill's folder at the source has a name like this one: the one contains the
+    /// other, as `foo` and `foo-skill` do. Not proof of a move, but reason enough not to call it removed.
+    public func resembles(_ name: String) -> Bool {
+        let wanted = Adoption.lookupName(name)
+        guard wanted.count >= 3 else { return false }
+        return offered.contains { skill in
+            let folder = Adoption.lookupName(skill.folderName)
+            return folder.count >= 3 && (folder.contains(wanted) || wanted.contains(folder))
+        }
+    }
+
     public var hasNews: Bool { !newFolders.isEmpty && offered.contains { newFolders.contains($0.subpath) && $0.detail?.isHidden == false } }
 
     /// The new skills whose `SKILL.md` has been read, without those their authors keep out of the

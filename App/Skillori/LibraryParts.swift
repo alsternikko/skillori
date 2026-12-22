@@ -55,6 +55,12 @@ struct Todo: Identifiable {
         case addSkills([OfferedSkill], String)
         /// Takes new skills off the list without adding them.
         case passOn([OfferedSkill], String)
+        /// Removes a skill its source took away, after asking.
+        case removeSkill(Installation.ID)
+        /// Keeps a skill as the reader's own, no longer checked against its source.
+        case keepLocal(Installation.ID)
+        /// Lets go of a removal that went wrong.
+        case dismissRemove
         case open(LibraryPage)
         case refresh
         case turnOnChecks
@@ -182,6 +188,7 @@ enum Assist {
             list.append(codexTodo(store, moved))
         }
         list += newsTodos(store)
+        list += removedTodos(store)
         // Changes made on this Mac, which an update would replace.
         let changed = (store.inventory?.installations ?? []).filter { store.status(for: $0) == .changedHere }
         if !changed.isEmpty {
@@ -231,6 +238,35 @@ enum Assist {
             list.insert(addedTodo(receipt, id: id), at: 0)
         }
         return list
+    }
+
+    /// Skills their sources took away: remove them too, or keep them as the reader's own.
+    private static func removedTodos(_ store: InventoryStore) -> [Todo] {
+        var list = store.removedAtSource.map { removedTodo(store, $0) }
+        // Gone from this Mac, but the installer still has it on record.
+        if let run = store.removeRun, let failure = run.failure, store.installation(id: run.id) == nil, store.removeRun(of: run.id) != nil {
+            list.insert(Todo(id: "removed:" + run.id, app: nil, title: "Could not finish removing \(run.name)", detail: failure,
+                             button: "Copy command", act: .copy(store.removeCommand ?? ""), page: .mine, prominent: true,
+                             aside: ("Done", .dismissRemove)), at: 0)
+        }
+        if let receipt = store.removeReceipt {
+            list.insert(Todo(id: "removed:" + receipt.id, app: nil, title: "Removed \(receipt.name)",
+                             detail: "Like \(receipt.source) did. It is in the Trash if you want it back.",
+                             button: "✓ Removed", act: .open(.mine), page: .mine, done: true), at: 0)
+        }
+        return list
+    }
+
+    static func removedTodo(_ store: InventoryStore, _ skill: Installation) -> Todo {
+        let run = store.removeRun(of: skill)
+        let running = run?.isActive == true, failed = run?.failure != nil
+        let source = store.recordedSource(of: skill) ?? "Its source"
+        return Todo(id: "removed:" + skill.id, app: nil,
+                    title: failed ? "Could not remove \(skill.displayName)" : running ? "Removing \(skill.displayName)" : "\(source) removed \(skill.displayName)",
+                    detail: run?.failure ?? (store.removalSentence(of: skill) + " Your copy still works."),
+                    button: running ? "Removing…" : failed ? "▶ Try again" : "Remove…",
+                    act: .removeSkill(skill.id), page: .skill(skill.id), busy: store.isInstalling, prominent: true,
+                    aside: running ? nil : ("Keep", .keepLocal(skill.id)))
     }
 
     private static func runTodo(_ store: InventoryStore, _ run: AddRun, source: FollowedSource) -> Todo {
@@ -712,10 +748,18 @@ struct TodoButton: View {
             .buttonStyle(style)
             .disabled(todo.busy)
             .alert(confirmTitle, isPresented: $confirming) {
-                Button("Keep newer") { keep() }
+                if case .removeSkill(let id) = todo.act {
+                    // Only when it can go ahead; otherwise the message says why not.
+                    if let skill = store.installation(id: id), store.canRemove(skill) {
+                        Button("Remove", role: .destructive) { Task { await store.remove(skill) } }
+                    }
+                } else {
+                    Button("Keep newer") { keep() }
+                }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 if case .keepNewer(let names) = todo.act { Text(store.keepNewerSummary(names)) }
+                if case .removeSkill(let id) = todo.act, let skill = store.installation(id: id) { Text(store.removeSummary(skill)) }
             }
             .alert("Could not replace the copy", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -723,6 +767,7 @@ struct TodoButton: View {
     }
 
     private var confirmTitle: String {
+        if case .removeSkill(let id) = todo.act { return "Remove \(store.installation(id: id)?.displayName ?? "the skill") from this Mac?" }
         if case .keepNewer(let names) = todo.act, names.count > 1 { return "Keep the newer copy of \(names.count) skills?" }
         return "Keep the newer copy?"
     }
@@ -735,6 +780,9 @@ struct TodoButton: View {
         case .keepNewer: confirming = true
         case .addSkills(let skills, let source): Task { await store.add(skills, from: source) }
         case .passOn(let skills, let source): store.passOn(skills, from: source)
+        case .removeSkill: confirming = true
+        case .keepLocal(let id): if let skill = store.installation(id: id) { store.keepLocal(skill) }
+        case .dismissRemove: store.dismissRemoveRun()
         case .open(let page): open(page)
         case .refresh: Task { await store.refresh() }
         case .turnOnChecks: store.checksEnabled = true
@@ -1238,6 +1286,14 @@ struct LibraryPageView: View {
         }
     }
 
+    private var goneText: String {
+        if case .skill(let id) = page, let failure = store.removeRun(of: id)?.failure { return failure }
+        if case .skill(let id) = page, let receipt = store.removeReceipt ?? store.lastRemoved, receipt.id == id {
+            return "\(receipt.name) is removed from this Mac, like \(receipt.source) did. It is in the Trash if you want it back."
+        }
+        return "This skill is no longer where it was. It may have been updated or moved."
+    }
+
     private func find(_ id: Installation.ID) -> Installation? {
         store.installation(id: id)
     }
@@ -1247,7 +1303,7 @@ struct LibraryPageView: View {
         VStack(spacing: 6) {
             Crumb(title: backTitle, action: back)
             ListCard {
-                Text("This skill is no longer where it was. It may have been updated or moved.")
+                Text(goneText)
                     .font(TypeRole.sans(13)).foregroundStyle(Palette.ink2)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(20)
             }

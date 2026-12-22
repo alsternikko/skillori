@@ -77,6 +77,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let upstream: String
         /// The skill's name when it is one the source has added, and not an update.
         var newSkill: String? = nil
+        /// The skill's name when the source took it away.
+        var removedSkill: String? = nil
         var token: String { "\(key)@\(upstream)" }
     }
 
@@ -118,9 +120,18 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         return new
     }
 
-    private static func content(for found: [Found]) -> UNNotificationContent {
+    private static func content(for all: [Found]) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
         content.threadIdentifier = Self.updatesID
+        let removed = all.filter { $0.removedSkill != nil }, found = all.filter { $0.removedSkill == nil }
+        let gone = Assist.names(removed.compactMap(\.removedSkill))
+        if found.isEmpty {
+            content.title = removed.count == 1 ? "\(removed[0].source) removed \(gone)" : "\(removed.count) skills were removed at their sources"
+            content.body = (removed.count == 1 ? "" : gone + ". ") + "Your \(removed.count == 1 ? "copy still works" : "copies still work"). "
+                + "Remove \(removed.count == 1 ? "it" : "them") or keep \(removed.count == 1 ? "it" : "them") in Skillori."
+            return content
+        }
+        let alsoGone = removed.isEmpty ? "" : removed.count == 1 ? " And \(gone) was removed at its source." : " And \(removed.count) skills were removed at their sources."
         let added = found.filter { $0.newSkill != nil }, new = found.filter { $0.newSkill == nil }
         let names = Assist.names(added.compactMap(\.newSkill))
         let origins = Set(added.map(\.source))
@@ -128,6 +139,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             content.title = added.count == 1 ? "A new skill: \(names)" : "\(added.count) new skills"
             content.body = (added.count == 1 ? "" : names + ". ")
                 + "From \(origins.count == 1 ? origins.first! : "\(origins.count) of your sources"). See what \(added.count == 1 ? "it is" : "they are") for in Skillori."
+                + alsoGone
             return content
         }
         let sources = Dictionary(grouping: new, by: \.source)
@@ -142,6 +154,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         if !added.isEmpty {
             content.body += added.count == 1 ? " Also new: \(names)." : " Also \(added.count) new skills."
         }
+        content.body += alsoGone
         return content
     }
 
