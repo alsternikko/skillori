@@ -252,7 +252,11 @@ rm -rf "$staging" "$dmg"
 mkdir -p "$staging"
 ditto "$app" "$staging/Skillori.app"
 ln -s /Applications "$staging/Applications"
-hdiutil create -volname "Skillori" -srcfolder "$staging" -fs HFS+ -format UDZO -ov "$dmg" -quiet
+# A size of its own, with room to spare: sized by itself, hdiutil on macOS 27.3 sometimes splits the
+# backup partition table, and the notary service then calls the file no disk image at all.
+size_mb=$(( $(du -sm "$staging/Skillori.app" | cut -f1) + 10 ))
+hdiutil create -volname "Skillori" -srcfolder "$staging" -fs HFS+ -format UDZO -size "${size_mb}m" -ov "$dmg" -quiet
+hdiutil imageinfo "$dmg" >/dev/null 2>&1 || fail "The .dmg can't be read back as a disk image."
 codesign --sign "$identity" --timestamp "$dmg"
 
 say "Notarizing the .dmg"
