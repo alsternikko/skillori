@@ -62,6 +62,29 @@ import Testing
         #expect(await repo.trees().history(of: .files(local(["SKILL.md": "Ask Codex", "run.sh": "y"])), at: "skills/a", in: source)?.origin == .noVersion(of: 2))
     }
 
+    @Test(arguments: ["README.md", "_template.md", "ref/.env.example"])
+    func whatAnOlderInstallerLeftOutIsNotCalledAChange(name: String) async {
+        let repo = FakeRepository([.init(2, ["skills/a/SKILL.md": "new"]), .init(1, ["skills/a/SKILL.md": "old", "skills/a/\(name)": "x"])])
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "old"])), at: "skills/a", in: source)?.origin == .unclear)
+        // Had, and changed, it is a change.
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "old", name: "y"])), at: "skills/a", in: source)?.origin == .noVersion(of: 2))
+    }
+
+    @Test func whatRunningAScriptLeavesIsNoChange() async {
+        let repo = FakeRepository([.init(2, ["skills/a/SKILL.md": "new"]), .init(1, ["skills/a/SKILL.md": "old"])])
+        let ran = local(["SKILL.md": "old", "scripts/__pycache__/x.cpython-312.pyc": "b"])
+        #expect(await repo.trees().history(of: .files(ran), at: "skills/a", in: source)?.origin == .older(FakeRepository.date(1)))
+    }
+
+    @Test func aLinkCopiedAsItsFileIsNotCalledAChange() {
+        func tree(_ files: [String: String]) -> SourceTree {
+            SourceTree(rootHash: "r", folders: [:], truncated: false, files: files.mapValues { SourceFile(id: GitTreeHash.objectID(type: "blob", body: Data($0.utf8)).hex, mode: $0.hasPrefix("../") ? "120000" : "100644") })
+        }
+        let source = tree(["SKILL.md": "s", "ref.md": "../ref.md", "lib": "../lib"])
+        #expect(SkillContent.files(local(["SKILL.md": "s", "ref.md": "text", "lib/a.md": "a"])).likeness(to: source) == .near)
+        #expect(SkillContent.files(local(["SKILL.md": "s", "ref.md": "text", "library.md": "a"])).likeness(to: source) == .other)
+    }
+
     @Test func aCopyThatIsTheCurrentVersionIsNotCalledOlder() async {
         let repo = FakeRepository([.init(2, ["skills/a/SKILL.md": "new"]), .init(1, ["skills/a/SKILL.md": "old"])])
         #expect(await repo.trees().history(of: .files(local(["SKILL.md": "new"])), at: "skills/a", in: source)?.origin == .unclear)
@@ -198,6 +221,29 @@ import Testing
             .init(3, ["skills/a/SKILL.md": "one"], parents: [2, 1]), .init(2, ["README.md": "r"]), .init(1, ["README.md": "q"]),
         ])
         #expect(await merged.trees().history(of: .files(local(["SKILL.md": "mine"])), at: "skills/a", in: source)?.origin == .unclear)
+    }
+
+    @Test func aMoveMadeOnABranchLeavesTheOtherSideUnseen() async {
+        // 2 changed the old folder while 3 moved it on a branch from 1; 4 merged them.
+        let commits: [FakeRepository.Commit] = [
+            .init(4, ["skills/a/SKILL.md": "merged"], parents: [2, 3]),
+            .init(3, ["skills/a/SKILL.md": "one"], renamed: ["skills/a/SKILL.md": "old/a/SKILL.md"], parents: [1]),
+            .init(2, ["old/a/SKILL.md": "two"], parents: [1]), .init(1, ["old/a/SKILL.md": "one"]),
+        ]
+        #expect(await FakeRepository(commits).trees().history(of: .files(local(["SKILL.md": "two"])), at: "skills/a", in: source)?.origin == .unclear)
+        let first = await FakeRepository(commits).trees().history(of: .files(local(["SKILL.md": "one"])), at: "skills/a", in: source)
+        #expect(first?.match != nil && first?.isComplete == false)
+    }
+
+    @Test func aSkillCopiedFromAFolderThatWentLaterIsUnclear() async {
+        let repo = FakeRepository([
+            .init(4, ["skills/a/SKILL.md": "two"]), .init(3, ["skills/a/SKILL.md": "two", "old/a/SKILL.md": "two"]),
+            .init(2, ["old/a/SKILL.md": "two"]), .init(1, ["old/a/SKILL.md": "one"]),
+        ])
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "one"])), at: "skills/a", in: source)?.origin == .unclear)
+        // Another name, the same file.
+        #expect(GitHubTrees.hasTwin(of: "skills/a", skillFile: "1", in: SourceTree(rootHash: "r", folders: [:], truncated: false, files: ["b/SKILL.md": SourceFile(id: "1", mode: "100644")])))
+        #expect(!GitHubTrees.hasTwin(of: "skills/a", skillFile: "1", in: SourceTree(rootHash: "r", folders: [:], truncated: false, files: ["b/SKILL.md": SourceFile(id: "2", mode: "100644")])))
     }
 
     // MARK: The top of the repository, a ref, a private repository

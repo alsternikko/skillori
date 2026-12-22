@@ -32,7 +32,7 @@ enum DebugOriginProbe {
 
             let expected: [(name: String, title: String, holds: (CopyOrigin?) -> Bool)] = [
                 ("origin-older", "This copy is an older version", { if case .older? = $0 { true } else { false } }),
-                ("origin-changed", "This copy isn’t one of the source’s versions", { if case .noVersion? = $0 { true } else { false } }),
+                ("origin-changed", "This copy isn’t in the source’s history", { if case .noVersion? = $0 { true } else { false } }),
                 ("origin-moved", "This copy is an older version", { if case .older? = $0 { true } else { false } }),
                 ("origin-long", "The source has other files than this copy", { $0 == .unclear }),
             ]

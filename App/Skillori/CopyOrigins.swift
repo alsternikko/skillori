@@ -10,6 +10,9 @@ import SkilloriCore
 struct OriginAnswer: Equatable {
     /// The git tree id of the copy's files when they were compared.
     let localHash: String
+    /// Which folder was asked about: a copy can be linked to another.
+    let source: UpstreamSource
+    let subpath: String?
     /// The source's version at the time.
     let upstream: String
     let origin: CopyOrigin
@@ -37,7 +40,8 @@ extension InventoryStore {
     /// when GitHub didn't answer.
     func origin(of installation: Installation) -> CopyOrigin? {
         guard let upstream = differingUpstream(of: installation), let key = sourceKey(for: installation),
-              let answer = origins[key], answer.upstream == upstream else { return nil }
+              let answer = origins[key], answer.upstream == upstream, .github(answer.source) == upstreamSource(for: installation),
+              answer.subpath == sourceSubpath(for: installation) else { return nil }
         return answer.origin
     }
 
@@ -51,7 +55,8 @@ extension InventoryStore {
         let folder = URL(fileURLWithPath: installation.canonicalPath)
         let local = await Task.detached(priority: .utility) { try? LocalSkill(name: folder.lastPathComponent, folder: folder) }.value
         guard !Task.isCancelled else { return }
-        if let known = origins[key], known.upstream == upstream, known.localHash == local?.treeID { return }
+        if let known = origins[key], known.upstream == upstream, known.source == source, known.subpath == subpath,
+           known.localHash == local?.treeID { return }
         origins[key] = nil
         guard let local else { return }
         let isPrivate = followedSource(of: installation)?.catalog?.isPrivate ?? false
@@ -59,7 +64,7 @@ extension InventoryStore {
               // Linked elsewhere, or answered anew, while the history was read: that is another question.
               differingUpstream(of: installation) == upstream, upstreamSource(for: installation) == .github(source),
               sourceSubpath(for: installation) == subpath else { return }
-        origins[key] = OriginAnswer(localHash: local.treeID, upstream: upstream, origin: origin)
+        origins[key] = OriginAnswer(localHash: local.treeID, source: source, subpath: subpath, upstream: upstream, origin: origin)
     }
 
     /// The advice for a linked copy that differs from GitHub: only what the history showed.
@@ -69,7 +74,7 @@ extension InventoryStore {
             return ("This copy is an older version",
                     "It is the source’s version from \(Self.fullDay(date)). See which lines differ, or keep this version as it is.")
         case .noVersion(let count)?:
-            return ("This copy isn’t one of the source’s versions",
+            return ("This copy isn’t in the source’s history",
                     Self.noVersionSentence(count, ref: gitHubRef(of: installation)) + " See which lines differ, or keep it as it is.")
         case .unclear?, nil:
             return ("The source has other files than this copy",
@@ -90,11 +95,12 @@ extension InventoryStore {
         if case .github(let source)? = upstreamSource(for: installation) { source.ref } else { nil }
     }
 
-    /// Being none of the versions means changed after it came, or never from here: the files can't say which.
+    /// Being none of the versions most likely means changed after it came, or never from here. A
+    /// history can also have been rewritten, which nothing in it shows, so it is said as likely only.
     private static func noVersionSentence(_ count: Int, ref: String?) -> String {
         let place = ref.map { "the source’s history at \($0)" } ?? "the source’s history"
-        return (count == 1 ? "There is only one version in \(place) and this isn’t it" : "It is none of the \(count) versions in \(place)")
-            + ", so it was changed on this Mac or came from somewhere else."
+        return (count == 1 ? "There is only one version in \(place) and this isn’t it." : "It matches none of the \(count) versions in \(place).")
+            + " It was probably changed on this Mac, or came from somewhere else."
     }
 
     /// A day, with its year when that isn't this one.
