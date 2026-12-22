@@ -55,7 +55,7 @@ extension InventoryStore {
         origins[key] = nil
         guard let local else { return }
         let isPrivate = followedSource(of: installation)?.catalog?.isPrivate ?? false
-        guard let origin = await GitHubTrees.app.origin(of: local, at: subpath, in: source, isPrivate: isPrivate),
+        guard let origin = await GitHubTrees.app.history(of: .files(local), at: subpath, in: source, isPrivate: isPrivate)?.origin,
               // Linked elsewhere, or answered anew, while the history was read: that is another question.
               differingUpstream(of: installation) == upstream, upstreamSource(for: installation) == .github(source),
               sourceSubpath(for: installation) == subpath else { return }
@@ -67,7 +67,7 @@ extension InventoryStore {
         switch origin(of: installation) {
         case .older(let date)?:
             return ("This copy is an older version",
-                    "It has the source’s files as they were on \(Self.fullDay(date)). See which lines differ, or keep this version as it is.")
+                    "It is the source’s version from \(Self.fullDay(date)). See which lines differ, or keep this version as it is.")
         case .noVersion(let count)?:
             return ("This copy isn’t one of the source’s versions",
                     Self.noVersionSentence(count, ref: gitHubRef(of: installation)) + " See which lines differ, or keep it as it is.")
@@ -80,7 +80,7 @@ extension InventoryStore {
     /// The status in a sentence, with what the source's history added to it.
     func statusSentence(for installation: Installation) -> String {
         switch origin(of: installation) {
-        case .older(let date)?: "An older version: the source’s files as they were on \(Self.fullDay(date))."
+        case .older(let date)?: "An older version: the source’s from \(Self.fullDay(date))."
         case .noVersion(let count)?: Self.noVersionSentence(count, ref: gitHubRef(of: installation))
         case .unclear?, nil: status(for: installation).sentence
         }

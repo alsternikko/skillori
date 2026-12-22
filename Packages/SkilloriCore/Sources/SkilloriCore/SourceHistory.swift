@@ -2,7 +2,7 @@ import Foundation
 
 /// What a source's history says about a copy that differs from the source as it is now.
 public enum CopyOrigin: Equatable, Sendable {
-    /// The copy is the source's files as a change on this date left them.
+    /// The copy is an earlier version, from a commit with this date.
     case older(Date)
     /// The skill's whole history at the source was seen, and the copy is none of the versions in it.
     case noVersion(of: Int)
@@ -11,22 +11,60 @@ public enum CopyOrigin: Equatable, Sendable {
     case unclear
 }
 
-/// One commit in a list from GitHub: what is needed to look at the files it left.
-struct ListedCommit: Equatable {
-    let sha: String
+/// What to look for in a source's history.
+public enum SkillContent: Sendable {
+    /// A skill's files on this Mac, also as they were before CRLFs, an installer's stamps or
+    /// what the installer leaves out.
+    case files(LocalSkill)
+    /// The git tree id of the skill's folder, as the installer records it. Compared as it is.
+    case tree(String)
+}
+
+/// What a source's history says about one version of a skill.
+public struct SkillHistory: Equatable, Sendable {
+    /// The latest commit that left the skill's folder with this content; nil when none seen did.
+    public let match: SourceCommit?
+    /// The commits to the skill's folder that the content doesn't have, newest first, also from
+    /// folders it was in before. Told by what each commit builds on, not by dates: a commit can be
+    /// written long before it reaches the source. Without a match, every commit seen.
+    public let newer: [SourceCommit]
+    /// With a match: `newer` leaves nothing out. Without one: every version the source has had was
+    /// compared, so the content is none of them.
+    public let isComplete: Bool
+    /// How many different versions were compared.
+    public let versions: Int
+    /// No version is the same, but one differs only in ways no one has to have made by hand.
+    let isNear: Bool
+
+    /// What this says about a copy that differs from the source.
+    public var origin: CopyOrigin {
+        // The source as it is now: the copy or the source changed since they were compared.
+        if let match { return newer.isEmpty ? .unclear : .older(match.date) }
+        return isComplete && !isNear ? .noVersion(of: versions) : .unclear
+    }
+}
+
+/// One commit in a source's history.
+public struct SourceCommit: Equatable, Sendable, Identifiable {
+    public let sha: String
+    /// When it was written, which may be long before it reached the source.
+    public let date: Date
+    /// All of its message, as its author wrote it: text from the internet, to be cleaned before it is shown.
+    public let message: String
     /// The id of the whole repository's tree at this commit.
     let tree: String
     let parents: [String]
-    let date: Date
+    public var id: String { sha }
 
     /// GitHub's list of commits, newest first. Nil when it isn't one.
-    static func list(in data: Data) -> [ListedCommit]? {
+    static func list(in data: Data) -> [SourceCommit]? {
         struct Item: Decodable {
             struct Object: Decodable { let sha: String }
             struct Commit: Decodable {
                 struct Person: Decodable { let date: Date? }
                 let author: Person?
                 let committer: Person?
+                let message: String
                 let tree: Object
             }
             let sha: String
@@ -38,7 +76,7 @@ struct ListedCommit: Equatable {
         guard let items = try? decoder.decode([Item].self, from: data) else { return nil }
         let commits = items.compactMap { item in
             (item.commit.author?.date ?? item.commit.committer?.date).map {
-                ListedCommit(sha: item.sha, tree: item.commit.tree.sha, parents: item.parents.map(\.sha), date: $0)
+                SourceCommit(sha: item.sha, date: $0, message: item.commit.message, tree: item.commit.tree.sha, parents: item.parents.map(\.sha))
             }
         }
         return commits.count == items.count ? commits : nil
@@ -83,8 +121,25 @@ enum SkillArrival: Equatable {
     }
 }
 
-extension LocalSkill {
+extension SkillContent {
     enum Likeness { case same, near, other }
+
+    func likeness(to tree: SourceTree) -> Likeness {
+        switch self {
+        case .files(let skill): skill.likeness(to: tree)
+        case .tree(let id): id == tree.rootHash ? .same : .other
+        }
+    }
+
+    func isTree(_ id: String) -> Bool {
+        switch self {
+        case .files(let skill): skill.isSource(id)
+        case .tree(let own): own == id
+        }
+    }
+}
+
+extension LocalSkill {
 
     /// Names a copy can lack without anyone having changed it: what `npx skills` leaves out when
     /// it installs, and what is never counted as a skill's content here.
@@ -93,8 +148,8 @@ extension LocalSkill {
     /// Whether the files here are those at the top of `tree`. `near` is a difference no one has to
     /// have made by hand: which files can run, as after a copy that dropped the executable bit, or
     /// Codex's own rewrite of the skill file. It is too little to call the copy changed, or the same.
-    func likeness(to tree: SourceTree) -> Likeness {
-        var best = Likeness.other
+    func likeness(to tree: SourceTree) -> SkillContent.Likeness {
+        var best = SkillContent.Likeness.other
         let skillFiles = Set(skillFileIDs.map(\.id))
         for files in [entries, unstamped?.entries].compactMap({ $0 }) {
             let changes = FileChanges.compare(local: files, upstream: tree, subpath: nil).filter { change in
@@ -108,72 +163,105 @@ extension LocalSkill {
 }
 
 extension GitHubTrees {
-    /// The most versions looked at for one copy; each is one question.
+    /// The most versions looked at for one skill; each is one question.
     static let maxVersions = 10
+    /// How many commits GitHub lists at most in one answer.
+    static let listedCommits = 100
 
-    /// Whether a copy that differs from its source is an older version of it, told by comparing
-    /// it with the files the latest commits to the skill's folder left, newest first. Follows the
-    /// skill to the folder it was in before a rename.
+    /// Finds `content` among the versions of a skill its source has had, by comparing it with the
+    /// files the latest commits to the skill's folder left, newest first. Follows the skill to the
+    /// folder it was in before a rename.
     ///
     /// Nil when GitHub didn't answer everything asked: nothing can be said, and it can be asked
     /// again. What a commit left never changes, so an answer about one is asked for only once.
-    public func origin(of local: LocalSkill, at subpath: String?, in source: UpstreamSource, isPrivate: Bool = false) async -> CopyOrigin? {
+    /// Takes up to a dozen questions of the 60 an hour, so it is not for a background check.
+    public func history(of content: SkillContent, at subpath: String?, in source: UpstreamSource, isPrivate: Bool = false) async -> SkillHistory? {
         var folder = (subpath ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        var place = source
+        var ref = source.ref
         var left = Self.maxVersions
         var versions = Set<String>()
+        // The commits after the folder now looked at, once the skill was followed to an older one.
+        var after: [SourceCommit] = []
         var isCurrent = true
+        var isNear = false
         while true {
+            guard let commits = await commits(to: folder, from: ref, in: source, isPrivate: isPrivate, isFixed: !isCurrent),
+                  !commits.isEmpty else { return nil }
+            func found(_ index: Int) async -> SkillHistory {
+                let match = commits[index]
+                // The folder as it is now: nothing is newer.
+                if isCurrent, index == 0 { return SkillHistory(match: match, newer: [], isComplete: true, versions: max(versions.count, 1), isNear: false) }
+                // The list goes by date, so a commit written before the match but merged after it
+                // is further down. What the match builds on tells them apart.
+                var newer = Array(commits.prefix(index)), isComplete = commits.count < Self.listedCommits
+                if index + 1 < commits.count {
+                    if let base = await self.commits(to: folder, from: match.sha, in: source, isPrivate: isPrivate, isFixed: true) {
+                        let had = Set(base.map(\.sha))
+                        newer = commits.filter { !had.contains($0.sha) && $0.sha != match.sha }
+                    } else {
+                        isComplete = false
+                    }
+                }
+                return SkillHistory(match: match, newer: after + newer, isComplete: isComplete, versions: max(versions.count, 1), isNear: false)
+            }
+            func none(isComplete: Bool) -> SkillHistory {
+                SkillHistory(match: nil, newer: after + commits, isComplete: isComplete, versions: versions.count, isNear: isNear)
+            }
             // The list itself has the id of the whole repository's tree, so a skill at the top
             // can be told from a long list without asking about each commit.
-            guard let request = Self.historyRequest(folder, in: place, count: folder.isEmpty ? 100 : left + 1, allowsTop: true),
-                  case .success(let data) = await answer(to: request, isPrivate: isPrivate, isFixed: !isCurrent),
-                  let commits = ListedCommit.list(in: data), !commits.isEmpty else { return nil }
-            if folder.isEmpty, let index = commits.firstIndex(where: { local.isSource($0.tree) }) {
-                return isCurrent && index == 0 ? .unclear : .older(commits[index].date)
-            }
+            if folder.isEmpty, let index = commits.firstIndex(where: { content.isTree($0.tree) }) { return await found(index) }
             let isWhole = commits.count <= left
             // The oldest commit with the skill in this folder, with no commit without it since.
-            var arrival: ListedCommit?
-            var isBroken = false, isAbsent = false, isNear = false
-            for commit in commits.prefix(left) {
+            var arrival: Int?
+            var isBroken = false, isAbsent = false
+            for (index, commit) in commits.prefix(left).enumerated() {
                 left -= 1
                 guard let request = Self.folderRequest(folder, at: commit.sha, in: source) else { return nil }
                 let version: SourceTree
                 switch await answer(to: request, isPrivate: isPrivate, isFixed: true).flatMap(Self.tree(from:)) {
                 case .success(let tree): version = tree
                 // The commit that took the folder away, before it came back.
-                case .failure(.notFound) where !(isCurrent && commit == commits.first): isAbsent = true; continue
+                case .failure(.notFound) where !(isCurrent && index == 0): isAbsent = true; continue
                 case .failure: return nil
                 }
-                if version.truncated { return .unclear }
+                if version.truncated { return none(isComplete: false) }
                 guard version.files["SKILL.md"] != nil else { isAbsent = true; continue }
                 if isAbsent { isBroken = true }
-                switch local.likeness(to: version) {
-                // The source as it is now: the copy or the source changed since they were compared.
-                case .same: return isCurrent && commit == commits.first ? .unclear : .older(commit.date)
+                versions.insert(version.rootHash)
+                switch content.likeness(to: version) {
+                case .same: return await found(index)
                 case .near: isNear = true
                 case .other: break
                 }
-                versions.insert(version.rootHash)
-                arrival = commit
+                arrival = index
             }
-            guard isWhole, !isBroken, !isNear, let arrival else { return .unclear }
+            guard isWhole, !isBroken, let arrival else { return none(isComplete: false) }
+            let first = commits[arrival]
             // The repository's first commit: there was nothing before it.
-            if arrival.parents.isEmpty { return .noVersion(of: versions.count) }
-            guard arrival.parents.count == 1 else { return .unclear }
-            guard let detail = Self.commitRequest(arrival.sha, in: source),
+            if first.parents.isEmpty { return none(isComplete: true) }
+            guard first.parents.count == 1 else { return none(isComplete: false) }
+            guard let detail = Self.commitRequest(first.sha, in: source),
                   case .success(let files) = await answer(to: detail, isPrivate: isPrivate, isFixed: true) else { return nil }
             switch SkillArrival(of: folder.isEmpty ? "SKILL.md" : folder + "/SKILL.md", in: files) {
-            case .added: return .noVersion(of: versions.count)
-            case .unclear: return .unclear
+            case .added: return none(isComplete: true)
+            case .unclear: return none(isComplete: false)
             case .moved(let old):
-                guard left > 0 else { return .unclear }
+                guard left > 0 else { return none(isComplete: false) }
+                // At the top, the commits before it came there are other files' own.
+                after += commits.prefix(arrival + 1)
                 folder = old
-                place = UpstreamSource(owner: source.owner, repository: source.repository, ref: arrival.parents[0])
+                ref = first.parents[0]
                 isCurrent = false
             }
         }
+    }
+
+    /// The commits that changed a folder, newest first, from a branch or commit back.
+    private func commits(to folder: String, from ref: String?, in source: UpstreamSource, isPrivate: Bool, isFixed: Bool) async -> [SourceCommit]? {
+        let place = UpstreamSource(owner: source.owner, repository: source.repository, ref: ref)
+        guard let request = Self.historyRequest(folder, in: place, count: Self.listedCommits, allowsTop: true),
+              case .success(let data) = await answer(to: request, isPrivate: isPrivate, isFixed: isFixed) else { return nil }
+        return SourceCommit.list(in: data)
     }
 
     /// The files in a folder as a commit left them; the empty string is the top of the repository.

@@ -16,10 +16,11 @@ import Testing
             .init(1, ["skills/a/SKILL.md": "one"]),
         ])
         let copy = local(["SKILL.md": "two"])
-        #expect(await repo.trees().origin(of: copy, at: "skills/a", in: source) == .older(FakeRepository.date(2)))
+        #expect(await repo.trees().history(of: .files(copy), at: "skills/a", in: source)?.origin == .older(FakeRepository.date(2)))
         // Newest first, and no further than the match.
-        #expect(repo.asked.map(\.short) == ["commits?path=skills/a&per_page=11", "git/trees/\(sha(4)):skills/a?recursive=1",
-                                            "git/trees/\(sha(3)):skills/a?recursive=1", "git/trees/\(sha(2)):skills/a?recursive=1"])
+        #expect(repo.asked.map(\.short) == ["commits?path=skills/a&per_page=100", "git/trees/\(sha(4)):skills/a?recursive=1",
+                                            "git/trees/\(sha(3)):skills/a?recursive=1", "git/trees/\(sha(2)):skills/a?recursive=1",
+                                            "commits?path=skills/a&per_page=100&sha=\(sha(2))"])
         #expect(repo.asked.allSatisfy { $0.host == "api.github.com" })
     }
 
@@ -28,7 +29,7 @@ import Testing
             .init(4, ["skills/a/SKILL.md": "four"]), .init(3, ["skills/a/SKILL.md": "same"]),
             .init(2, ["skills/a/SKILL.md": "two"]), .init(1, ["skills/a/SKILL.md": "same"]),
         ])
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "same"]), at: "skills/a", in: source) == .older(FakeRepository.date(3)))
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "same"])), at: "skills/a", in: source)?.origin == .older(FakeRepository.date(3)))
     }
 
     @Test func aCopyThatIsNoneOfAllTheVersionsIsSaidToBeNone() async {
@@ -37,7 +38,7 @@ import Testing
             .init(1, ["README.md": "r"]),
         ])
         // Two versions, one of them twice.
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "mine"]), at: "skills/a", in: source) == .noVersion(of: 2))
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "mine"])), at: "skills/a", in: source)?.origin == .noVersion(of: 2))
     }
 
     @Test func carriageReturnsAndWhatTheInstallerLeavesOutAreNoChange() async {
@@ -45,7 +46,7 @@ import Testing
             .init(2, ["skills/a/SKILL.md": "new"]),
             .init(1, ["skills/a/SKILL.md": "a\nb\n", "skills/a/metadata.json": "{}", "skills/a/lib/__pycache__/x.pyc": "x", "skills/a/.DS_Store": "x"]),
         ])
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "a\r\nb\r\n"]), at: "skills/a", in: source) == .older(FakeRepository.date(1)))
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "a\r\nb\r\n"])), at: "skills/a", in: source)?.origin == .older(FakeRepository.date(1)))
     }
 
     @Test func aDifferenceNoOneMadeByHandIsNotCalledAChange() async {
@@ -54,30 +55,30 @@ import Testing
         ])
         // The executable bit is gone, or put there.
         let mode = local(["SKILL.md": "Ask Claude", "run.sh": "x"], executable: ["run.sh"])
-        #expect(await repo.trees().origin(of: mode, at: "skills/a", in: source) == .unclear)
+        #expect(await repo.trees().history(of: .files(mode), at: "skills/a", in: source)?.origin == .unclear)
         // Codex writes its own name into the skill files it installs.
         let codex = local(["SKILL.md": "Ask Codex", "run.sh": "x"])
-        #expect(await repo.trees().origin(of: codex, at: "skills/a", in: source) == .unclear)
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "Ask Codex", "run.sh": "y"]), at: "skills/a", in: source) == .noVersion(of: 2))
+        #expect(await repo.trees().history(of: .files(codex), at: "skills/a", in: source)?.origin == .unclear)
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "Ask Codex", "run.sh": "y"])), at: "skills/a", in: source)?.origin == .noVersion(of: 2))
     }
 
     @Test func aCopyThatIsTheCurrentVersionIsNotCalledOlder() async {
         let repo = FakeRepository([.init(2, ["skills/a/SKILL.md": "new"]), .init(1, ["skills/a/SKILL.md": "old"])])
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "new"]), at: "skills/a", in: source) == .unclear)
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "new"])), at: "skills/a", in: source)?.origin == .unclear)
     }
 
     // MARK: An incomplete answer
 
     @Test func aLongHistoryIsNotCalledSeen() async {
         let repo = FakeRepository((1...11).reversed().map { .init($0, ["skills/a/SKILL.md": "\($0)"]) })
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "mine"]), at: "skills/a", in: source) == .unclear)
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "mine"])), at: "skills/a", in: source)?.origin == .unclear)
         #expect(repo.asked.count == 11)
         // A version past the ones looked at can't be told either; the oldest looked at can.
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "1"]), at: "skills/a", in: source) == .unclear)
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "2"]), at: "skills/a", in: source) == .older(FakeRepository.date(2)))
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "1"])), at: "skills/a", in: source)?.origin == .unclear)
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "2"])), at: "skills/a", in: source)?.origin == .older(FakeRepository.date(2)))
         // Exactly as many as are looked at is all of them.
         let ten = FakeRepository((1...10).reversed().map { .init($0, ["skills/a/SKILL.md": "\($0)"]) })
-        #expect(await ten.trees().origin(of: local(["SKILL.md": "mine"]), at: "skills/a", in: source) == .noVersion(of: 10))
+        #expect(await ten.trees().history(of: .files(local(["SKILL.md": "mine"])), at: "skills/a", in: source)?.origin == .noVersion(of: 10))
     }
 
     @Test(arguments: [403, 404, 500, 0], [0, 1, 2, 3])
@@ -86,7 +87,7 @@ import Testing
             .init(3, ["skills/a/SKILL.md": "three"]), .init(2, ["skills/a/SKILL.md": "two"]), .init(1, ["README.md": "r"]),
         ])
         repo.failing = (question, status)
-        let origin = await repo.trees().origin(of: local(["SKILL.md": "mine"]), at: "skills/a", in: source)
+        let origin = await repo.trees().history(of: .files(local(["SKILL.md": "mine"])), at: "skills/a", in: source)?.origin
         // Never "none of the versions". A version not found is a folder that wasn't there.
         #expect(origin == nil || origin == .unclear)
         if status != 404 { #expect(origin == nil && repo.asked.count == question + 1) }
@@ -101,13 +102,13 @@ import Testing
         let budget = GitHubBudget()
         let repo = FakeRepository(commits)
         repo.failing = (5, 403)
-        #expect(await repo.trees(budget: budget).origin(of: local(["SKILL.md": "mine"]), at: "skills/new", in: source) == nil)
+        #expect(await repo.trees(budget: budget).history(of: .files(local(["SKILL.md": "mine"])), at: "skills/new", in: source)?.origin == nil)
         // Later, with a new budget for the hour: only the list, which can have grown, and what was never answered.
         let later = FakeRepository(commits)
         let fresh = GitHubBudget()
         for asked in repo.asked.prefix(5) { await fresh.store(asked.url, etag: "e", data: await budget.cached(asked.url)!.data) }
-        #expect(await later.trees(budget: fresh).origin(of: local(["SKILL.md": "mine"]), at: "skills/new", in: source) == .noVersion(of: 3))
-        #expect(later.asked.first?.short == "commits?path=skills/new&per_page=11")
+        #expect(await later.trees(budget: fresh).history(of: .files(local(["SKILL.md": "mine"])), at: "skills/new", in: source)?.origin == .noVersion(of: 3))
+        #expect(later.asked.first?.short == "commits?path=skills/new&per_page=100")
         #expect(later.asked.dropFirst().map(\.short) == [repo.asked[5].short, "git/trees/\(sha(1)):old/a?recursive=1"])
     }
 
@@ -115,7 +116,7 @@ import Testing
         let repo = FakeRepository([.init(1, ["skills/a/SKILL.md": "one"])])
         let budget = GitHubBudget()
         await budget.wait(until: Date().addingTimeInterval(600))
-        #expect(await repo.trees(budget: budget).origin(of: local(["SKILL.md": "mine"]), at: "skills/a", in: source) == nil)
+        #expect(await repo.trees(budget: budget).history(of: .files(local(["SKILL.md": "mine"])), at: "skills/a", in: source)?.origin == nil)
         #expect(repo.asked.isEmpty)
     }
 
@@ -123,8 +124,52 @@ import Testing
         let repo = FakeRepository([
             .init(4, ["skills/a/SKILL.md": "four"]), .init(3, ["README.md": "r"]), .init(2, ["skills/a/SKILL.md": "two"]), .init(1, ["README.md": "r"]),
         ])
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "mine"]), at: "skills/a", in: source) == .unclear)
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "two"]), at: "skills/a", in: source) == .older(FakeRepository.date(2)))
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "mine"])), at: "skills/a", in: source)?.origin == .unclear)
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "two"])), at: "skills/a", in: source)?.origin == .older(FakeRepository.date(2)))
+    }
+
+    // MARK: What came after it
+
+    @Test func givesTheCommitsAfterTheMatchWithTheirMessages() async {
+        let repo = FakeRepository([
+            .init(4, ["skills/a/SKILL.md": "four"], message: "Four\n\nWhy it changed."), .init(3, ["skills/a/SKILL.md": "three"], message: "Three"),
+            .init(2, ["skills/a/SKILL.md": "two"], message: "Two"), .init(1, ["skills/a/SKILL.md": "one"]),
+        ])
+        // By the id of the folder alone, as the installer records it.
+        let id = local(["SKILL.md": "two"]).treeID
+        let history = await repo.trees().history(of: .tree(id), at: "skills/a", in: source)
+        #expect(history?.match?.sha == sha(2) && history?.match?.date == FakeRepository.date(2) && history?.match?.message == "Two")
+        #expect(history?.newer.map(\.sha) == [sha(4), sha(3)])
+        #expect(history?.newer.map(\.message) == ["Four\n\nWhy it changed.", "Three"])
+        #expect(history?.isComplete == true)
+        let none = await repo.trees().history(of: .tree(String(repeating: "0", count: 40)), at: "skills/a", in: source)
+        #expect(none?.match == nil && none?.newer.count == 4 && none?.isComplete == true && none?.versions == 4)
+        let current = await repo.trees().history(of: .tree(local(["SKILL.md": "four"]).treeID), at: "skills/a", in: source)
+        #expect(current?.match?.sha == sha(4) && current?.newer.isEmpty == true && current?.isComplete == true)
+    }
+
+    @Test func aCommitWrittenBeforeTheMatchButMergedAfterItIsNewer() async {
+        // GitHub lists 2 below 3 by its date, though 3 doesn't build on it.
+        let repo = FakeRepository([
+            .init(4, ["skills/a/SKILL.md": "merged"], parents: [3, 2]), .init(3, ["skills/a/SKILL.md": "three"], parents: [1]),
+            .init(2, ["skills/a/SKILL.md": "side"]), .init(1, ["skills/a/SKILL.md": "one"]),
+        ])
+        let history = await repo.trees().history(of: .files(local(["SKILL.md": "three"])), at: "skills/a", in: source)
+        #expect(history?.match?.sha == sha(3) && history?.newer.map(\.sha) == [sha(4), sha(2)] && history?.isComplete == true)
+        // Without that answer the version is still known, but not that nothing is left out.
+        repo.failing = (repo.asked.count + 3, 500)
+        let partly = await repo.trees().history(of: .files(local(["SKILL.md": "three"])), at: "skills/a", in: source)
+        #expect(partly?.match?.sha == sha(3) && partly?.newer.map(\.sha) == [sha(4)] && partly?.isComplete == false)
+    }
+
+    @Test func theCommitsAfterTheMatchGoOnThroughAMove() async {
+        let repo = FakeRepository([
+            .init(4, ["skills/new/SKILL.md": "four"]),
+            .init(3, ["skills/new/SKILL.md": "two"], renamed: ["skills/new/SKILL.md": "old/a/SKILL.md"]),
+            .init(2, ["old/a/SKILL.md": "two"]), .init(1, ["old/a/SKILL.md": "one"]),
+        ])
+        let history = await repo.trees().history(of: .files(local(["SKILL.md": "one"])), at: "skills/new", in: source)
+        #expect(history?.match?.sha == sha(1) && history?.newer.map(\.sha) == [sha(4), sha(3), sha(2)] && history?.isComplete == true)
     }
 
     // MARK: Moved
@@ -137,9 +182,9 @@ import Testing
             .init(1, ["old/a/SKILL.md": "one"]),
         ]
         let repo = FakeRepository(commits)
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "one"]), at: "skills/new", in: source) == .older(FakeRepository.date(1)))
-        #expect(repo.asked.map(\.short).contains("commits?path=old/a&per_page=9&sha=\(sha(2))"))
-        #expect(await FakeRepository(commits).trees().origin(of: local(["SKILL.md": "mine"]), at: "skills/new", in: source) == .noVersion(of: 3))
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "one"])), at: "skills/new", in: source)?.origin == .older(FakeRepository.date(1)))
+        #expect(repo.asked.map(\.short).contains("commits?path=old/a&per_page=100&sha=\(sha(2))"))
+        #expect(await FakeRepository(commits).trees().history(of: .files(local(["SKILL.md": "mine"])), at: "skills/new", in: source)?.origin == .noVersion(of: 3))
     }
 
     @Test func aMoveThatCannotBeFollowedIsUnclear() async {
@@ -147,59 +192,59 @@ import Testing
         let rewritten = FakeRepository([
             .init(2, ["skills/new/SKILL.md": "all new"]), .init(1, ["old/a/SKILL.md": "one"]),
         ])
-        #expect(await rewritten.trees().origin(of: local(["SKILL.md": "mine"]), at: "skills/new", in: source) == .unclear)
+        #expect(await rewritten.trees().history(of: .files(local(["SKILL.md": "mine"])), at: "skills/new", in: source)?.origin == .unclear)
         // It came with a merge, whose other side isn't in the list.
         let merged = FakeRepository([
             .init(3, ["skills/a/SKILL.md": "one"], parents: [2, 1]), .init(2, ["README.md": "r"]), .init(1, ["README.md": "q"]),
         ])
-        #expect(await merged.trees().origin(of: local(["SKILL.md": "mine"]), at: "skills/a", in: source) == .unclear)
+        #expect(await merged.trees().history(of: .files(local(["SKILL.md": "mine"])), at: "skills/a", in: source)?.origin == .unclear)
     }
 
     // MARK: The top of the repository, a ref, a private repository
 
     @Test func aSkillAtTheTopIsToldFromTheListAlone() async {
         let repo = FakeRepository((1...40).reversed().map { .init($0, ["SKILL.md": "\($0)", "docs/x.md": "x"]) })
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "7", "docs/x.md": "x"]), at: nil, in: source) == .older(FakeRepository.date(7)))
-        #expect(repo.asked.map(\.short) == ["commits?per_page=100"])
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "mine"]), at: "", in: source) == .unclear)
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "7", "docs/x.md": "x"])), at: nil, in: source)?.origin == .older(FakeRepository.date(7)))
+        #expect(repo.asked.map(\.short) == ["commits?per_page=100", "commits?per_page=100&sha=\(sha(7))"])
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "mine"])), at: "", in: source)?.origin == .unclear)
     }
 
     @Test func aSkillAtTheTopMayStartAfterTheRepositoryDid() async {
         let repo = FakeRepository([
             .init(3, ["SKILL.md": "three"]), .init(2, ["SKILL.md": "two", "README.md": "r"]), .init(1, ["README.md": "r"]),
         ])
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "mine"]), at: nil, in: source) == .noVersion(of: 2))
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "mine"])), at: nil, in: source)?.origin == .noVersion(of: 2))
         let moved = FakeRepository([
             .init(2, ["SKILL.md": "one"], renamed: ["SKILL.md": "skill/SKILL.md"]), .init(1, ["skill/SKILL.md": "one", "skill/b.md": "b"]),
         ])
-        #expect(await moved.trees().origin(of: local(["SKILL.md": "one", "b.md": "b"]), at: nil, in: source) == .older(FakeRepository.date(1)))
+        #expect(await moved.trees().history(of: .files(local(["SKILL.md": "one", "b.md": "b"])), at: nil, in: source)?.origin == .older(FakeRepository.date(1)))
     }
 
     @Test func asksFromTheLinkedRef() async {
         let repo = FakeRepository([.init(2, ["skills/a/SKILL.md": "two"]), .init(1, ["skills/a/SKILL.md": "one"])])
         let branch = UpstreamSource(owner: "o", repository: "skills", ref: "feature/x")
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "one"]), at: "skills/a", in: branch) == .older(FakeRepository.date(1)))
-        #expect(repo.asked.first?.short == "commits?path=skills/a&per_page=11&sha=feature/x")
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "one"])), at: "skills/a", in: branch)?.origin == .older(FakeRepository.date(1)))
+        #expect(repo.asked.first?.short == "commits?path=skills/a&per_page=100&sha=feature/x")
     }
 
     @Test func aPrivateRepositoryIsAskedAsTheReaderAndAPublicOneIsNot() async {
         let commits: [FakeRepository.Commit] = [.init(2, ["skills/a/SKILL.md": "two"]), .init(1, ["skills/a/SKILL.md": "one"])]
         let copy = local(["SKILL.md": "one"])
         let hidden = FakeRepository(commits)
-        #expect(await hidden.trees(signIn: GitHubSignIn { "t" }).origin(of: copy, at: "skills/a", in: source, isPrivate: true) == .older(FakeRepository.date(1)))
+        #expect(await hidden.trees(signIn: GitHubSignIn { "t" }).history(of: .files(copy), at: "skills/a", in: source, isPrivate: true)?.origin == .older(FakeRepository.date(1)))
         #expect(hidden.asked.allSatisfy(\.signedIn) && !hidden.asked.isEmpty)
         let open = FakeRepository(commits)
-        #expect(await open.trees(signIn: GitHubSignIn { "t" }).origin(of: copy, at: "skills/a", in: source) == .older(FakeRepository.date(1)))
+        #expect(await open.trees(signIn: GitHubSignIn { "t" }).history(of: .files(copy), at: "skills/a", in: source)?.origin == .older(FakeRepository.date(1)))
         #expect(open.asked.allSatisfy { !$0.signedIn })
         // Without a sign-in a private one is not asked at all.
         let shut = FakeRepository(commits)
-        #expect(await shut.trees().origin(of: copy, at: "skills/a", in: source, isPrivate: true) == nil)
+        #expect(await shut.trees().history(of: .files(copy), at: "skills/a", in: source, isPrivate: true)?.origin == nil)
         #expect(shut.asked.isEmpty)
     }
 
     @Test func aFolderCannotClimbOutOfTheQuestion() async {
         let repo = FakeRepository([.init(1, ["skills/a/SKILL.md": "one"])])
-        #expect(await repo.trees().origin(of: local(["SKILL.md": "x"]), at: "../x", in: source) == nil)
+        #expect(await repo.trees().history(of: .files(local(["SKILL.md": "x"])), at: "../x", in: source)?.origin == nil)
         #expect(repo.asked.isEmpty)
         #expect(GitHubTrees.folderRequest("a", at: "main", in: source) == nil)
         #expect(GitHubTrees.historyRequest("", in: source) == nil)
@@ -227,9 +272,10 @@ private final class FakeRepository: Sendable {
         let files: [String: String]
         let renamed: [String: String]
         let parents: [Int]?
+        let message: String
 
-        init(_ number: Int, _ files: [String: String], renamed: [String: String] = [:], parents: [Int]? = nil) {
-            (self.number, self.files, self.renamed, self.parents) = (number, files, renamed, parents)
+        init(_ number: Int, _ files: [String: String], renamed: [String: String] = [:], parents: [Int]? = nil, message: String = "") {
+            (self.number, self.files, self.renamed, self.parents, self.message) = (number, files, renamed, parents, message)
         }
 
         func inside(_ folder: String) -> [String: String] {
@@ -278,9 +324,12 @@ private final class FakeRepository: Sendable {
         let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value!) })
         if short.hasPrefix("commits?") {
             let path = query["path"] ?? ""
-            var from = commits[...]
-            if let start = query["sha"], let index = commits.firstIndex(where: { Self.sha($0.number) == start }) { from = commits[index...] }
-            let touching = from.indices.filter { index in
+            // Only what the start builds on, as git walks it.
+            let start = query["sha"].flatMap { start in commits.firstIndex { Self.sha($0.number) == start } } ?? 0
+            var reached: Set<Int> = [commits[start].number]
+            let touching = commits.indices.filter { index in
+                guard index >= start, reached.contains(commits[index].number) else { return false }
+                reached.formUnion(parents(of: index))
                 let before = index + 1 < commits.count ? commits[index + 1].inside(path) : [:]
                 return commits[index].inside(path) != before
             }
@@ -309,15 +358,18 @@ private final class FakeRepository: Sendable {
         return files.isEmpty ? try reply(404) : try reply(200, ["sha": Self.sha(commit.number), "truncated": false, "tree": Self.listing(files)])
     }
 
+    private func parents(of index: Int) -> [Int] {
+        commits[index].parents ?? (index + 1 < commits.count ? [commits[index + 1].number] : [])
+    }
+
     private func listed(_ index: Int) -> [String: Any] {
         let commit = commits[index]
-        let parents = commit.parents ?? (index + 1 < commits.count ? [commits[index + 1].number] : [])
         let date = ISO8601DateFormatter().string(from: Self.date(commit.number))
         let entries = commit.files.map { path, text in
             GitTreeHash.Entry(path: path, kind: .file, size: 0, objectID: GitTreeHash.objectID(type: "blob", body: Data(text.utf8)).hex)
         }
-        return ["sha": Self.sha(commit.number), "parents": parents.map { ["sha": Self.sha($0)] },
-                "commit": ["message": "", "author": ["date": date], "tree": ["sha": GitTreeHash.treeID(ofFiles: entries)!]]]
+        return ["sha": Self.sha(commit.number), "parents": parents(of: index).map { ["sha": Self.sha($0)] },
+                "commit": ["message": commit.message, "author": ["date": date], "tree": ["sha": GitTreeHash.treeID(ofFiles: entries)!]]]
     }
 
     /// Files and folders, as GitHub's recursive listing has them.
