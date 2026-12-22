@@ -10,7 +10,7 @@ import SwiftUI
 /// is academy-guide from anthropics/skills as it was in the folder it was renamed from, and
 /// `origin-long` a changed composition-patterns from vercel-labs/agent-skills, which has more
 /// versions than Skillori looks at. Opens each one's page as a reader does and checks what it says.
-/// About 27 questions to GitHub the first time.
+/// About 30 questions to GitHub the first time, ten after that.
 @MainActor
 enum DebugOriginProbe {
     static func runIfRequested(store: InventoryStore) {
@@ -50,12 +50,10 @@ enum DebugOriginProbe {
                 window.contentView = host
                 window.orderFrontRegardless()
                 for _ in 0..<150 where store.origin(of: skill) == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                // The advice finishes changing first.
+                try? await Task.sleep(for: .seconds(1))
+                check("\(name): picture", picture(of: window, to: out.appendingPathComponent("\(name).png")))
                 window.orderOut(nil)
-                // The picture is drawn again with the advice's colours, which the window's own content lacks.
-                for _ in 0..<2 {
-                    DebugSnapshots.render(LibraryView(path: [.skill(skill.id)]).environment(store), size: size,
-                                          to: out.appendingPathComponent("\(name).png"), wait: 1)
-                }
                 let origin = store.origin(of: skill)
                 check("\(name): what the history says", holds(origin), origin.map { "\($0)" } ?? "no answer")
                 let said = store.originAdvice(for: skill)
@@ -63,6 +61,19 @@ enum DebugOriginProbe {
             }
             NSApp.terminate(nil)
         }
+    }
+
+    /// The probe's own window as the window server has it, with the advice's colours: a shader
+    /// draws those, and a view's cached picture leaves them out. The function is looked up by
+    /// name because the SDK no longer offers it; an app may still ask it for its own windows.
+    private static func picture(of window: NSWindow, to url: URL) -> Bool {
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return false }
+        let capture = unsafeBitCast(symbol, to: Capture.self)
+        let options = (CGWindowListOption.optionIncludingWindow.rawValue, CGWindowImageOption.boundsIgnoreFraming.rawValue)
+        guard let image = capture(.null, options.0, UInt32(window.windowNumber), options.1)?.takeRetainedValue(),
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return false }
+        return (try? data.write(to: url)) != nil
     }
 }
 #endif
