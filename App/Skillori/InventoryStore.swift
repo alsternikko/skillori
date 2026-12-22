@@ -130,8 +130,8 @@ final class InventoryStore {
     private(set) var isChecking = false
     /// How many skills the check in progress asks about.
     private(set) var checkingCount = 0
-    /// Set when a forced check was asked for while another was running.
-    private var checkAgain = false
+    /// What forced checks asked for while another was running were about.
+    private var checkAgain: CheckScope?
     /// Set when a rescan was asked for while another was running.
     private var scanAgain = false
     /// When sources last gave a real answer.
@@ -1304,8 +1304,9 @@ final class InventoryStore {
         guard checksEnabled, force || !waitsForFirstStart else { return }
         if isChecking {
             // A check that started before this was asked for may use an old reading of this
-            // Mac, such as the one before an update ran. Ask again as soon as it is done.
-            if force { checkAgain = true }
+            // Mac, such as the one before an update ran. Ask again as soon as it is done, about no
+            // more than was asked for: every source counts against GitHub's hourly limit.
+            if force { checkAgain = CheckScope(only).joined(with: checkAgain) }
             return
         }
         guard let inventory else { return }
@@ -1456,12 +1457,12 @@ final class InventoryStore {
         // before anything says "removed".
         for skill in removedAtSource where removal(of: skill) == nil { await loadRemoval(of: skill) }
         notifyUpdates()
-        if checkAgain {
+        if let again = checkAgain {
             // This check started before something changed, such as an update. Ask again now;
-            // the flag is cleared first, or the second check would only queue a third.
-            checkAgain = false
+            // it is cleared first, or the second check would only queue a third.
+            checkAgain = nil
             isChecking = false
-            await checkSources(force: true)
+            await checkSources(force: true, only: again.keys)
         }
     }
 

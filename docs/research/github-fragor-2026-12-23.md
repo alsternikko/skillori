@@ -39,7 +39,7 @@ En dag med appen igång hela dygnet är ungefär fyra kontroller, drygt 50 fråg
 2. **Detaljsidan och diffbladet** direkt efter varandra, efter en kontroll, eller när man bläddrar mellan skills från samma källa. *Åtgärdat:* `fileChanges(for:)` tar ett svar som är yngre än en minut (`GitHubTrees.tree(of:reusing:)`).
 3. **Vad en viss commit gjorde**, i `lastChange(of:in:)`. *Åtgärdat:* svaret ändras aldrig och tas ur det sparade.
 4. **En skill och en plugin från samma repo**, i samma kontroll: repot frågas en gång för skills och en gång för plugins. Kvar. Inget sådant par finns på utvecklarens Mac.
-5. **En kontroll som begärs medan en annan pågår**, till exempel efter en uppdatering. Då frågas alla källor om, också när begäran bara gällde en (`checkAgain` minns inte vilka). Kvar, sällsynt men 13 frågor när det händer.
+5. **En kontroll som begärs medan en annan pågår**, till exempel efter en uppdatering. Då frågades alla källor om, också när begäran bara gällde en. *Åtgärdat:* bara de källor som begärdes frågas om (`CheckScope`). "Check now" under en pågående kontroll frågar fortfarande alla.
 6. **När GitHub bett appen vänta** frågas alla om efteråt, också de som hann svara. Kvar. Då har oftast en ny timme börjat.
 
 "Check now", kontrollen var 6:e timme och kontrollen efter en uppdatering återanvänder aldrig något. När ett svar kom sparas inte på disk, så efter en omstart frågar detaljsidan och diffbladet på nytt.

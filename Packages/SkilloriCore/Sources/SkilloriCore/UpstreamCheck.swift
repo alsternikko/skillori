@@ -758,6 +758,24 @@ public struct UpstreamQuestion: Sendable {
     }
 }
 
+/// Which skills a check is about: all of them, or those with these keys (`UpstreamQuestion.key`).
+public enum CheckScope: Equatable, Sendable {
+    case everything
+    case only(Set<String>)
+
+    /// Nil keys mean everything.
+    public init(_ keys: Set<String>?) { self = keys.map(CheckScope.only) ?? .everything }
+
+    public var keys: Set<String>? { if case .only(let keys) = self { keys } else { nil } }
+
+    /// What one check has to ask to stand in for both.
+    public func joined(with other: CheckScope?) -> CheckScope {
+        guard let other else { return self }
+        guard case .only(let mine) = self, case .only(let theirs) = other else { return .everything }
+        return .only(mine.union(theirs))
+    }
+}
+
 public enum UpstreamChecker {
     /// Answers every question, asking each source once.
     /// How many sources are asked at the same time.

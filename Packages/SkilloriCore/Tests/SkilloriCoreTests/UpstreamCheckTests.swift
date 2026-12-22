@@ -33,6 +33,16 @@ import Testing
         #expect(UpstreamComparer.state(baseline: nil, subpath: "skills/a", in: tree) == .cannotCheck(.noBaseline))
     }
 
+    @Test func checksThatWaitAreJoinedIntoOne() {
+        #expect(CheckScope(["a"]).joined(with: nil) == .only(["a"]))
+        #expect(CheckScope(["a"]).joined(with: .only(["b"])) == .only(["a", "b"]))
+        // One about everything stays about everything, in either order.
+        #expect(CheckScope(nil).joined(with: .only(["a"])) == .everything)
+        #expect(CheckScope(["a"]).joined(with: .everything) == .everything)
+        #expect(CheckScope(nil).keys == nil)
+        #expect(CheckScope(["a"]).keys == ["a"])
+    }
+
     @Test func aTruncatedListingDoesNotProveAFolderIsGone() {
         let tree = SourceTree(rootHash: "root", folders: [:], truncated: true)
         #expect(UpstreamComparer.state(baseline: "x", subpath: "skills/a", in: tree) == .cannotCheck(.failed))
