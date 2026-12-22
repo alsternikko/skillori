@@ -141,9 +141,17 @@ Provas med `SKILLORI_REMOVE_PROBE` (`App/Skillori/DebugRemoveProbe.swift`) i ett
 - **Hämtning:** källans fil hämtas först när bladet öppnas, på samma väg som SKILL.md hämtas: raw.githubusercontent.com för öppna källor, inloggad bara för privata. Filen används bara om dess git-id är samma som i trädet den senaste kollen jämförde. Har källan ändrat filen sedan dess står det så, i stället för att visa en nyare fil än den som jämfördes.
 - **Det som inte visas rad för rad:** filer som inte är text (bilder), bara andra radslut, bara ändrad körbarhet, och filer över 20 000 rader sammanlagt. Bladet säger vilket det är.
 - **Diffen:** Myers algoritm i kärnan (`TextDiff`, `FileDiff`), utan beroenden.
-- **Också för "differs from source" ✅ (22 december, inte släppt):** en kopia som du länkat till GitHub men som installeraren inte kan ta över (den ligger i en mapp installeraren inte skriver) får "See how it differs". Samma blad, utan Update: − är rader bara i din kopia, + bara hos källan, och Close, Open source och Open history. Provas med samma probe i ett HOME där break-ui ligger länkad i `.codex/skills`.
+- **Också för "differs from source" ✅ (släppt i 0.2.45):** en kopia som du länkat till GitHub men som installeraren inte kan ta över (den ligger i en mapp installeraren inte skriver) får "See how it differs". Samma blad, utan Update: − är rader bara i din kopia, + bara hos källan, och Close, Open source och Open history. Provas med samma probe i ett HOME där break-ui ligger länkad i `.codex/skills`.
 
-Provas med `SKILLORI_DIFF_PROBE` (`App/Skillori/DebugDiffProbe.swift`) i ett tillfälligt HOME där break-ui gjorts äldre.
+**Sammanfattning i ord ✅ byggd 22 december, inte släppt.** Raderna säger lite till den som inte läser kod. Bladet börjar därför med en sammanfattning, gjord utan AI, och raderna ligger hopfällda under.
+
+- **"What the author says":** commit-meddelandena för ändringarna din kopia saknar, med författarens ord. Versionen hittas i källans historik på innehållet, inte på datum (`GitHubTrees.history`), eftersom en commit kan vara skriven före installationen men nå källan efter. Hittas den inte visas de senaste ändringarna, och bladet säger att du kan ha några av dem redan. Rader för verktyg (co-authors, ärendenummer) tas bort. Commits som bara är märkta som underhåll nämns med titel. Kostar upp till ett dussin av GitHubs 60 frågor i timmen, bara när bladet öppnas.
+- **"When your agent uses it":** `description` före och efter.
+- **"What the files show":** instruktionernas längd, inställningar överst i SKILL.md (till exempel `allowed-tools`), avsnitt, filer som kommer, går eller kan köras, och webbadresser som din kopia inte nämner.
+- **Regler:** bara det som setts sägs. En ändrad SKILL.md nämns alltid, en fil som inte lästs räknas upp, och inget kallas säkert. Text ur filer och meddelanden är opålitlig: den rensas, kapas, står inom citattecken eller med ett streck i kanten, och läses på en tid som växer rakt med längden.
+- **Kod:** `SkillFacts.swift` (kärnan, med tester) och `App/Skillori/UpdateSummary.swift`.
+
+Provas med `SKILLORI_DIFF_PROBE` (`App/Skillori/DebugDiffProbe.swift`) i ett tillfälligt HOME där break-ui gjorts äldre, eller med find-references från commit 5c2395f i ibelick/skills.
 
 ## Senare / idéer
 

@@ -19,15 +19,11 @@ enum DiffAnswer: Equatable {
 extension InventoryStore {
     /// The lines one file of an update changes: this copy against the source's file.
     func fileDiff(_ change: FileChange, of installation: Installation) async -> DiffAnswer {
-        // Only plain paths inside the skill's folder.
-        let parts = change.path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return .unavailable }
+        guard Self.isPlain(change.path) else { return .unavailable }
         var remote: Data?
         if change.kind != .removed {
             if change.upstreamMode == "120000" { return .link }
-            guard case .github(let source)? = upstreamSource(for: installation), let id = change.upstreamID else { return .unavailable }
-            let path = (sourceSubpath(for: installation).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/" } ?? "") + change.path
-            switch await GitHubTrees.app.sourceFile(at: path, id: id, in: source) {
+            switch await sourceFile(change, of: installation) {
             case .file(let data): remote = data
             case .changedSince: return .changedSince
             case .unavailable: return .unavailable
@@ -49,22 +45,37 @@ extension InventoryStore {
             return .diff(FileDiff.make(old: mine, new: remote))
         }.value
     }
+
+    /// Only plain paths inside the skill's folder.
+    private static func isPlain(_ path: String) -> Bool {
+        !path.split(separator: "/", omittingEmptySubsequences: false).contains { $0.isEmpty || $0 == "." || $0 == ".." }
+    }
+
+    /// The source's version of a file that differs, if it is the one that was compared.
+    func sourceFile(_ change: FileChange, of installation: Installation) async -> SourceFileAnswer {
+        guard Self.isPlain(change.path), case .github(let source)? = upstreamSource(for: installation),
+              let id = change.upstreamID else { return .unavailable }
+        let path = (sourceSubpath(for: installation).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/" } ?? "") + change.path
+        return await GitHubTrees.app.sourceFile(at: path, id: id, in: source)
+    }
 }
 
 /// Why the sheet is open: to see what an update changes, or how a copy the installer can't
 /// update differs from its source. Only the first has Update.
 enum DiffPurpose { case update, compare }
 
-/// The files an update changes, each with its lines, runnable ones first.
+/// What an update changes: first in words, from its author and from the files, then each file's
+/// lines for those who want them, runnable ones first.
 struct UpdateChangesSheet: View {
     @Environment(InventoryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let installation: Installation
     var purpose: DiffPurpose = .update
     /// Debug pictures only: what the sheet would fetch, given up front.
-    var preloaded: (changes: [FileChange], answers: [String: DiffAnswer])? = nil
+    var preloaded: (changes: [FileChange], answers: [String: DiffAnswer], summary: UpdateSummary)? = nil
 
     @State private var changes: Result<[FileChange], UpstreamState.Reason>?
+    @State var showsLines = false
 
     private var sourceName: String { store.upstreamSource(for: installation)?.name ?? "the source" }
 
@@ -88,7 +99,7 @@ struct UpdateChangesSheet: View {
                 .padding(.top, 6)
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
                     switch changes {
                     case nil:
                         LabelText("Asking the source which files differ…").foregroundStyle(Palette.ink2)
@@ -97,8 +108,18 @@ struct UpdateChangesSheet: View {
                     case .success(let list)? where list.isEmpty:
                         Text("Nothing differs any more: this copy already has the source’s files.").font(TypeRole.sans(12))
                     case .success(let list)?:
-                        ForEach(list) { change in
-                            FileDiffCard(installation: installation, change: change, purpose: purpose, answer: preloaded?.answers[change.path])
+                        UpdateSummaryView(installation: installation, changes: list, purpose: purpose, preloaded: preloaded?.summary)
+                        Button("\(showsLines ? "▾ Hide" : "▸ Show") the lines (\(list.count == 1 ? "1 file" : "\(list.count) files"))") { showsLines.toggle() }
+                            .buttonStyle(PillButtonStyle())
+                            .padding(.vertical, 4)
+                        if showsLines {
+                            Text(linesNote).font(TypeRole.sans(12)).foregroundStyle(Palette.ink2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            LazyVStack(alignment: .leading, spacing: 8) {
+                                ForEach(list) { change in
+                                    FileDiffCard(installation: installation, change: change, purpose: purpose, answer: preloaded?.answers[change.path])
+                                }
+                            }
                         }
                     }
                 }
@@ -140,22 +161,31 @@ struct UpdateChangesSheet: View {
         .onAppear { if let preloaded { changes = .success(preloaded.changes) } }
         .task(id: installation.id) {
             guard preloaded == nil else { return }
-            changes = await store.fileChanges(for: installation)
+            changes = await store.fileChanges(for: installation).map { list in
+                // What the installer leaves out never arrives, so it isn't part of an update.
+                let arriving = purpose == .update ? list.filter { !$0.isLeftOutByInstaller } : list
+                return arriving.isEmpty ? list : arriving
+            }
         }
+    }
+
+    private var linesNote: String {
+        purpose == .compare ? "Lines marked − are only in your copy, lines marked + only at the source. Files that can run come first."
+            : "Lines marked − go away, lines marked + are new. Files that can run come first."
     }
 
     private var intro: String {
         guard purpose == .update else {
-            var text = "Your copy against the version at \(sourceName) now: lines marked − are only in your copy, lines marked + only at the source."
+            var text = "Your copy against the version at \(sourceName) now."
             if case .success(let list)? = changes, !list.isEmpty {
-                text += list.count == 1 ? " One file differs." : " \(list.count) files differ, those that can run first."
+                text += list.count == 1 ? " One file differs." : " \(list.count) files differ."
             }
             return text
         }
         var text = "From your copy to the version at \(sourceName) now."
         if case .success(let list)? = changes, !list.isEmpty {
             let runs = list.filter(\.runsAfter).count
-            text += list.count == 1 ? " One file changes." : " \(list.count) files change, those that can run first."
+            text += list.count == 1 ? " One file changes." : " \(list.count) files change."
             if runs > 0 {
                 text += runs == 1 ? " After the update one of them can run: an agent may run it with your rights."
                     : " After the update \(runs) of them can run: an agent may run them with your rights."
@@ -185,7 +215,7 @@ private struct FileDiffCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(mark).font(TypeRole.mono(12, .medium)).frame(width: 12)
-                Text(change.path).font(TypeRole.mono(12, .medium)).lineLimit(1).truncationMode(.middle)
+                Text(ShownText.clean(change.path, limit: 300)).font(TypeRole.mono(12, .medium)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
                 if case .diff(.text(_, let added, let removed))? = answer {
                     Text("+\(added) −\(removed)").font(TypeRole.mono(11)).foregroundStyle(Palette.ink2)
