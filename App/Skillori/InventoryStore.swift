@@ -107,6 +107,8 @@ final class InventoryStore {
     var addReceipt: AddReceipt?
     /// The change at the source that took a skill away, by `sourceKey`, once asked for.
     var removals: [String: SourceChange] = [:]
+    /// What the source's history said about a linked copy that differs, by `sourceKey`, once asked for.
+    var origins: [String: OriginAnswer] = [:]
     /// Removing a skill from this Mac: the run, or the latest attempt that went wrong.
     var removeRun: RemoveRun?
     /// A skill that was just removed, for its line, for a moment.

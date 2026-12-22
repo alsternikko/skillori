@@ -79,6 +79,7 @@ struct SkillPage: View {
         }
         .onKeyPress(.escape) { back(); return .handled }
         .task(id: installation.id) { await store.loadRemoval(of: installation) }
+        .task(id: store.originQuestion(for: installation)) { await store.loadOrigin(of: installation) }
         .sheet(isPresented: $showsChanges) { UpdateChangesSheet(installation: installation).environment(store) }
         .sheet(isPresented: $showsDifference) { UpdateChangesSheet(installation: installation, purpose: .compare).environment(store) }
         .onChange(of: store.receipt?.at, initial: true) {
@@ -397,9 +398,8 @@ struct SkillPage: View {
                 extra.append(("See how it differs", true, { showsDifference = true }))
                 if let web { extra.append(("Open source", false, { NSWorkspace.shared.open(web) })) }
                 extra.append(("Keep this version", false, { store.hold(installation) }))
-                return Advice(tone: .new, title: "The source has other files than this copy",
-                              text: "See which lines differ, or keep this version as it is. It may be older than the source’s, or changed on this Mac.",
-                              extra: extra)
+                let said = store.originAdvice(for: installation)
+                return Advice(tone: .new, title: said.title, text: said.text, extra: extra)
             }
             if let web { extra.append(("Open source", true, { NSWorkspace.shared.open(web) })) }
             extra.append(("Keep this version", false, { store.hold(installation) }))

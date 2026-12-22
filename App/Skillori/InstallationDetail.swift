@@ -91,7 +91,7 @@ struct InstallationDetail: View {
                         .padding(.top, 8)
                 }
                 // What the status means for this skill, in one sentence.
-                Text(status.sentence)
+                Text(store.statusSentence(for: installation))
                     .font(TypeRole.sans(13, .medium))
                     .padding(.top, 14)
                 // The update is a command; it is shown as one, with a button that runs it.

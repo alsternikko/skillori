@@ -464,16 +464,22 @@ public struct GitHubTrees: Sendable {
     }
 
     private func ask(_ request: URLRequest, isPrivate: Bool) async -> Data? {
-        let answer: Result<Data, UpstreamState.Reason>?
+        try? await answer(to: request, isPrivate: isPrivate).get()
+    }
+
+    /// One question, as the reader only for a repository only they can see. Nothing is asked
+    /// while GitHub has said to wait. `isFixed` is for a question about one commit, whose answer
+    /// never changes: a public one GitHub answered before is not asked again. Asking with its
+    /// ETag would cost as much as a new question, since GitHub counts those too when signed out.
+    func answer(to request: URLRequest, isPrivate: Bool, isFixed: Bool = false) async -> Result<Data, UpstreamState.Reason> {
         if isPrivate {
-            guard let signIn else { return nil }
-            answer = await signedIn(request, signIn)
-        } else {
-            if await budget.mustWait() { return nil }
-            answer = await fetch(request)
+            // Without a sign-in nothing was asked, so this says nothing about what is there.
+            guard let signIn, let answer = await signedIn(request, signIn) else { return .failure(.failed) }
+            return answer
         }
-        guard case .success(let data)? = answer else { return nil }
-        return data
+        if isFixed, let url = request.url?.absoluteString, let known = await budget.cached(url) { return .success(known.data) }
+        if await budget.mustWait() { return .failure(.rateLimited) }
+        return await fetch(request)
     }
 
     static func commitRequest(_ sha: String, in source: UpstreamSource) -> URLRequest? {
@@ -486,14 +492,16 @@ public struct GitHubTrees: Sendable {
         return request
     }
 
-    static func historyRequest(_ subpath: String, in source: UpstreamSource) -> URLRequest? {
-        guard !subpath.isEmpty, !subpath.split(separator: "/", omittingEmptySubsequences: false)
+    /// The latest changes to a folder. With `allowsTop`, the empty string asks for the whole repository's.
+    static func historyRequest(_ subpath: String, in source: UpstreamSource, count: Int = 1, allowsTop: Bool = false) -> URLRequest? {
+        guard !subpath.isEmpty || allowsTop, subpath.isEmpty || !subpath.split(separator: "/", omittingEmptySubsequences: false)
             .contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
         var components = URLComponents()
         components.scheme = "https"
         components.host = "api.github.com"
         components.path = "/repos/\(source.owner)/\(source.repository)/commits"
-        components.queryItems = [URLQueryItem(name: "path", value: subpath), URLQueryItem(name: "per_page", value: "1")]
+        components.queryItems = (subpath.isEmpty ? [] : [URLQueryItem(name: "path", value: subpath)])
+            + [URLQueryItem(name: "per_page", value: "\(count)")]
             + (source.ref.map { [URLQueryItem(name: "sha", value: $0)] } ?? [])
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url)
