@@ -215,6 +215,72 @@ import Testing
         #expect(await seen.paths == ["-", "-", "\"v1\""])
     }
 
+    @Test func reusesAnAnswerFromMomentsAgoOnlyWhenAllowedTo() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("budget-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = Host()
+        let budget = GitHubBudget(directory: directory)
+        let trees = GitHubTrees(transport: { await host.answer($0) }, budget: budget)
+        let source = UpstreamSource(owner: "o", repository: "r")
+        // Nothing to reuse yet.
+        let first = try await trees.tree(of: source, reusing: 60).get()
+        #expect(await host.asked == ["-"])
+        // Opened right after: the same list, without asking. Also while GitHub has said to wait.
+        #expect(try await trees.tree(of: source, reusing: 60).get() == first)
+        await budget.wait(until: Date().addingTimeInterval(0.05))
+        #expect(try await trees.tree(of: source, reusing: 60).get() == first)
+        #expect(await host.asked == ["-"])
+        try await Task.sleep(for: .milliseconds(80))
+
+        // A check asks every time, and its "unchanged" is as good as a new list.
+        let question = UpstreamQuestion(key: "a", source: .github(source), subpath: "a", baseline: "a1")
+        #expect(await UpstreamChecker.check([question], using: trees) == ["a": .upToDate])
+        #expect(await UpstreamChecker.check([question], using: trees) == ["a": .upToDate])
+        #expect(await host.asked == ["-", "\"v1\"", "\"v1\""])
+        _ = await trees.tree(of: source, reusing: 60)
+        #expect(await host.asked.count == 3)
+
+        // Too old, or from a clock that has been set back since.
+        let url = try #require(GitHubTrees.request(for: source)?.url?.absoluteString)
+        #expect(await budget.recent(url, within: 60, now: Date().addingTimeInterval(30)) != nil)
+        #expect(await budget.recent(url, within: 60, now: Date().addingTimeInterval(61)) == nil)
+        #expect(await budget.recent(url, within: 60, now: Date().addingTimeInterval(-30)) == nil)
+
+        // After a restart the list is on disk, but how old it is isn't known: ask.
+        let later = GitHubTrees(transport: { await host.answer($0) }, budget: GitHubBudget(directory: directory))
+        _ = await later.tree(of: source, reusing: 60)
+        #expect(await host.asked.count == 4)
+    }
+
+    @Test func aRepositoryThatIsGoneIsNotAnsweredFromMomentsAgo() async throws {
+        let host = Host()
+        let trees = GitHubTrees(transport: { await host.answer($0) })
+        let source = UpstreamSource(owner: "o", repository: "r")
+        _ = try await trees.tree(of: source).get()
+        await host.remove()
+        #expect(await trees.tree(of: source) == .failure(.notFound))
+        #expect(await trees.tree(of: source, reusing: 60) == .failure(.notFound))
+        #expect(await host.asked.count == 3)
+    }
+
+    @Test func whatACommitDidIsAskedOnce() async throws {
+        let seen = Asked()
+        let sha = String(repeating: "c", count: 40)
+        let trees = GitHubTrees { request in
+            let url = request.url!
+            await seen.add(url.lastPathComponent)
+            let body = url.lastPathComponent == "commits"
+                ? #"[{"sha":"\#(sha)","commit":{"message":"Move a","committer":{"date":"2026-12-01T10:00:00Z"}}}]"#
+                : #"{"files":[{"filename":"b/SKILL.md","status":"renamed","previous_filename":"a/SKILL.md"}]}"#
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["ETag": "e"])!)
+        }
+        let source = UpstreamSource(owner: "o", repository: "r")
+        #expect(await trees.lastChange(of: "a", in: source)?.movedTo == "b")
+        #expect(await trees.lastChange(of: "a", in: source)?.movedTo == "b")
+        // The latest change may be another one now; what this one did stays the same.
+        #expect(await seen.paths == ["commits", sha, "commits"])
+    }
+
     @Test func asksAFewSourcesAtATime() async {
         let gauge = Gauge()
         let trees = GitHubTrees { request in
@@ -235,6 +301,21 @@ import Testing
 private actor Asked {
     var paths: [String] = []
     func add(_ path: String) { paths.append(path) }
+}
+
+/// A repository with one skill, that answers as GitHub does and notes the ETag each question carried.
+private actor Host {
+    var asked: [String] = []
+    private var isGone = false
+    func remove() { isGone = true }
+    func answer(_ request: URLRequest) -> (Data, HTTPURLResponse) {
+        let etag = request.value(forHTTPHeaderField: "If-None-Match")
+        asked.append(etag ?? "-")
+        let status = isGone ? 404 : etag == "\"v1\"" ? 304 : 200
+        let body = #"{"sha":"root","tree":[{"path":"a","type":"tree","sha":"a1"}]}"#
+        return (status == 200 ? Data(body.utf8) : Data(),
+                HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["ETag": "\"v1\""])!)
+    }
 }
 
 private actor Gauge {

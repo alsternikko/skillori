@@ -417,7 +417,10 @@ public struct GitHubTrees: Sendable {
         return now.addingTimeInterval(60)
     }
 
-    public func tree(of source: UpstreamSource) async -> Result<SourceTree, UpstreamState.Reason> {
+    /// The files and folders of a repository. `reusing` is how many seconds old a public answer
+    /// may be to be taken again without asking, for a view that opens right after another one
+    /// asked. Left at zero, as in a check, GitHub is always asked.
+    public func tree(of source: UpstreamSource, reusing age: TimeInterval = 0) async -> Result<SourceTree, UpstreamState.Reason> {
         guard let request = Self.request(for: source) else { return .failure(.unsupported) }
         let name = source.name.lowercased()
         // A repository that answered only to the reader before is asked as them straight away,
@@ -425,6 +428,9 @@ public struct GitHubTrees: Sendable {
         // their own, so a wait GitHub asked for on public questions doesn't hold this one up.
         if let signIn, await signIn.isPrivate(name), let answer = await signedIn(request, signIn) {
             return answer.flatMap(Self.tree(from:))
+        }
+        if age > 0, let url = request.url?.absoluteString, let known = await budget.recent(url, within: age) {
+            return Self.tree(from: known.data)
         }
         // GitHub said to wait: asking anyway only makes the wait longer.
         if await budget.mustWait() { return .failure(.rateLimited) }
@@ -457,14 +463,14 @@ public struct GitHubTrees: Sendable {
               let data = await ask(request, isPrivate: isPrivate), var change = SourceChange.latest(in: data) else { return nil }
         // Whether it took the folder away or put it somewhere else.
         if let sha = change.sha, let detail = Self.commitRequest(sha, in: source),
-           let files = await ask(detail, isPrivate: isPrivate) {
+           let files = await ask(detail, isPrivate: isPrivate, isFixed: true) {
             change.movedTo = SourceChange.movedFolder(of: subpath, in: files)
         }
         return change
     }
 
-    private func ask(_ request: URLRequest, isPrivate: Bool) async -> Data? {
-        try? await answer(to: request, isPrivate: isPrivate).get()
+    private func ask(_ request: URLRequest, isPrivate: Bool, isFixed: Bool = false) async -> Data? {
+        try? await answer(to: request, isPrivate: isPrivate, isFixed: isFixed).get()
     }
 
     /// One question, as the reader only for a repository only they can see. Nothing is asked
@@ -537,6 +543,8 @@ public struct GitHubTrees: Sendable {
         let url = request.url!.absoluteString
         let cached = asReader ? nil : await budget.cached(url)
         if let cached { request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match") }
+        // If this one goes unanswered, or the repository is gone, the last answer is not `recent`.
+        if !asReader { await budget.forgetTime(of: url) }
         var data: Data
         let response: HTTPURLResponse
         do {
@@ -552,9 +560,10 @@ public struct GitHubTrees: Sendable {
         case 200:
             if !asReader, let etag = response.value(forHTTPHeaderField: "etag") { await budget.store(url, etag: etag, data: data) }
         case 304 where cached != nil:
-            // Unchanged since the last answer. A conditional request like this does not count
-            // against GitHub's hourly limit.
+            // Unchanged since the last answer, so its files needn't be sent again. Asked signed
+            // out, it still counts against GitHub's hourly limit (measured 2026-12-22).
             data = cached!.data
+            await budget.confirm(url)
         case 401 where asReader:
             refused = true
             return .failure(.notFound)
@@ -598,10 +607,11 @@ public struct GitHubTrees: Sendable {
 /// What GitHub has said about how much to ask: answers it gave with an ETag, so the same
 /// question can be asked conditionally, and a time not to ask before after it said to wait.
 ///
-/// With a `directory`, both are also kept on disk, so a restart builds on them: a conditional
-/// question answered "unchanged" doesn't count against GitHub's hourly limit, and a fresh
-/// launch that asked everything anew used that limit up quickly. Only public repositories'
-/// file lists are kept, the same ones anyone can read on GitHub.
+/// With a `directory`, both are also kept on disk, so a restart builds on them. That saves
+/// fetching the same lists again, but no questions: signed out, one answered "unchanged"
+/// counts against GitHub's hourly limit like any other. Only two things save questions: an
+/// answer about a single commit, which never changes, and one given moments ago (`recent`).
+/// Only public repositories' answers are kept, the same ones anyone can read on GitHub.
 public actor GitHubBudget {
     public static let shared = GitHubBudget(directory: GitHubBudget.defaultDirectory)
 
@@ -618,6 +628,8 @@ public actor GitHubBudget {
     }
 
     private var answers: [String: Cached] = [:]
+    /// When GitHub last gave or confirmed each answer. Not saved: after a restart, it is asked.
+    private var times: [String: Date] = [:]
     private var order: [String] = []
     private var bytes = 0
     private let maxBytes: Int
@@ -646,9 +658,21 @@ public actor GitHubBudget {
         return answer
     }
 
+    /// An answer GitHub gave or confirmed at most `age` seconds ago.
+    func recent(_ url: String, within age: TimeInterval, now: Date = Date()) -> Cached? {
+        // A time ahead of now means the clock was set back: how old the answer is can't be told.
+        guard let time = times[url], (0...age).contains(now.timeIntervalSince(time)) else { return nil }
+        return cached(url)
+    }
+
+    func confirm(_ url: String) { times[url] = Date() }
+
+    func forgetTime(of url: String) { times[url] = nil }
+
     func store(_ url: String, etag: String, data: Data) {
         guard data.count <= maxBytes else { return }
         remember(url, Cached(etag: etag, data: data))
+        confirm(url)
         guard let file = file(for: url), !etag.contains("\n") else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? (Data((etag + "\n").utf8) + data).write(to: file, options: .atomic)

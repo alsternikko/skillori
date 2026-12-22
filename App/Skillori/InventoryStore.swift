@@ -1309,10 +1309,16 @@ final class InventoryStore {
             return
         }
         guard let inventory else { return }
-        // A private source's list is not saved, so what is new there is known again only once it
-        // has answered: ask at the start, whatever the age of the last answer.
-        let needsPrivate = !hasAskedPrivate && catalogs.values.contains { $0.isPrivate && !$0.isListed }
-        if !force, !needsPrivate, let lastCheck, Date().timeIntervalSince(lastCheck) < Self.checkInterval { return }
+        var only = only
+        if !force, let lastCheck, Date().timeIntervalSince(lastCheck) < Self.checkInterval {
+            // A private source's list is not saved, so what is new there is known again only once
+            // it has answered: ask at the start, whatever the age of the last answer. Only those
+            // sources, since the others' answers are saved and still stand.
+            let unlisted = hasAskedPrivate ? [] : followedSources.filter { $0.catalog.map { $0.isPrivate && !$0.isListed } ?? false }
+            guard !unlisted.isEmpty else { return }
+            only = Set(unlisted.flatMap(\.installed).compactMap { sourceKey(for: $0) })
+            hasAskedPrivate = true
+        }
         if only == nil { hasAskedPrivate = true }
         #if DEBUG
         if usesSampleReadings, links.isEmpty,
@@ -1640,8 +1646,9 @@ final class InventoryStore {
     // MARK: What an update changes
 
     /// The files an update would add, change or remove, told by comparing file ids in the
-    /// source with the files on this Mac. Asks the source again, which GitHub answers from
-    /// its "unchanged" reply when nothing moved since the last check.
+    /// source with the files on this Mac. Asks the source again, unless GitHub gave the same list
+    /// less than a minute ago: details and the sheet with the lines often open right after each
+    /// other, or after a check, and each question counts against the hourly limit.
     func fileChanges(for installation: Installation) async -> Result<[FileChange], UpstreamState.Reason> {
         guard let source = upstreamSource(for: installation) else { return .failure(.unsupported) }
         let subpath = sourceSubpath(for: installation)
@@ -1649,7 +1656,7 @@ final class InventoryStore {
         async let local = Task.detached(priority: .utility) {
             try? GitTreeHash.hashDirectory(at: URL(fileURLWithPath: path)).entries
         }.value
-        switch await Self.tree(of: source) {
+        switch await Self.tree(of: source, reusing: 60) {
         case .failure(let reason): return .failure(reason)
         case .success(let tree):
             guard let entries = await local else { return .failure(.failed) }
@@ -1658,10 +1665,10 @@ final class InventoryStore {
         }
     }
 
-    /// One question to one source, whichever kind it is.
-    private static func tree(of source: SkillSource) async -> Result<SourceTree, UpstreamState.Reason> {
+    /// One question to one source, whichever kind it is. `reusing` is for GitHub's answers only.
+    private static func tree(of source: SkillSource, reusing age: TimeInterval = 0) async -> Result<SourceTree, UpstreamState.Reason> {
         switch source {
-        case .github(let repository): await GitHubTrees.app.tree(of: repository)
+        case .github(let repository): await GitHubTrees.app.tree(of: repository, reusing: age)
         case .installer(let script): await InstallerScripts().tree(of: script)
         case .package: .failure(.unsupported)
         }
