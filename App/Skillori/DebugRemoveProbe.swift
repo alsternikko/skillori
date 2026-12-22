@@ -11,7 +11,7 @@ import SwiftUI
 /// the installer remove the other from every agent. Asks GitHub and runs the real installer.
 @MainActor
 enum DebugRemoveProbe {
-    static func runIfRequested(store: InventoryStore) {
+    static func runIfRequested(store: InventoryStore, windows: WindowRouter) {
         let env = ProcessInfo.processInfo.environment
         guard let dir = env["SKILLORI_REMOVE_PROBE"], let test = env["SKILLORI_TEST_HOME"], let home = env["HOME"],
               URL(fileURLWithPath: test).standardizedFileURL == URL(fileURLWithPath: home).standardizedFileURL else { return }
@@ -78,6 +78,10 @@ enum DebugRemoveProbe {
 
             // Remove, as the confirmation does.
             let codexLink = homeURL.appendingPathComponent(".codex/skills/zz-gone-skill")
+            // On its page in the library, as a reader would be when they press Remove.
+            windows.showLibrary(at: .skill(gone.id))
+            try? await Task.sleep(for: .milliseconds(600))
+            check("page: open on the skill", DebugLibraryProbe.path.last == .skill(gone.id), "\(DebugLibraryProbe.path)")
             await store.remove(gone)
             await settle()
             let agentsFolder = homeURL.appendingPathComponent(".agents/skills/zz-gone-skill")
@@ -97,6 +101,9 @@ enum DebugRemoveProbe {
             check("remove: gone from the installer's record", !lock.contains("zz-gone-skill") && lock.contains("gestures"))
             check("remove: the others are left", skill("gestures") != nil && skill("zz-kept-skill") != nil && skill("zz-blocked-skill") != nil)
             check("remove: in the run log", store.runs.last?.outcome == "removed it", store.runs.last?.outcome ?? "-")
+            check("page: still there to say it went", DebugLibraryProbe.path.last == .skill(gone.id), "\(DebugLibraryProbe.path)")
+            try? await Task.sleep(for: .seconds(3.5))
+            check("page: back to the library after", DebugLibraryProbe.path.isEmpty, "\(DebugLibraryProbe.path)")
             check("remove: no line left", Assist.todos(store).first { $0.id == "removed:" + gone.id }?.done == true)
             picture("2-home", [])
             picture("2-skill", [.skill(gone.id)])

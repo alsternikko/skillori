@@ -55,6 +55,16 @@ struct LibraryView: View {
         // A link's receipt is said on the page where it was made, until the reader leaves it.
         .onChange(of: path) { store.clearLinkReceipt() }
         .onDisappear { store.clearLinkReceipt() }
+        // A skill just removed has no page left: once its line has been read, back to the
+        // library, where the receipt stays a little longer.
+        .onChange(of: store.lastRemoved) { _, receipt in
+            guard let receipt, path.last == .skill(receipt.id) else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2.5))
+                // Only if the reader is still there.
+                if path.last == .skill(receipt.id) { path = [] }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: Self.openPage)) { note in
             if let page = note.object as? LibraryPage { search = ""; open(page) }
         }
